@@ -1,0 +1,8 @@
+{
+  "name": "ssh-honeypot-infra",
+  "private": true,
+  "description": "Pins the CDK CLI. Run it as: npx cdk <command>",
+  "devDependencies": {
+    "aws-cdk": "2.1149.0"
+  }
+}

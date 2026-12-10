@@ -1,0 +1,100 @@
+"""Spec for analysis/enrich.py. No test makes a network call.
+
+The interface leaves enrich()'s extra arguments open; these tests fix them as
+enrich(sessions, scans, td, gn, asn) with td from load_threatdefence, gn from greynoise_lookup
+and asn from parse_cymru. Change the tests if the signature changes."""
+import importlib.util
+import json
+
+import pandas as pd
+import pytest
+
+pytestmark = pytest.mark.xfail(
+    importlib.util.find_spec("analysis.enrich") is None, reason="analysis/enrich.py is not written yet", raises=ImportError, strict=True)
+
+CYMRU = """Bulk mode; whois.cymru.com [2026-12-05 10:00:00 +0000]
+15169   | 8.8.8.8          | 8.8.8.0/24          | US | arin     | 2023-12-28 | GOOGLE, US
+4134    | 202.97.0.1       | 202.97.0.0/19       | CN | apnic    | 2002-03-25 | CHINANET-BACKBONE No.31,Jin-rong Street, CN
+"""
+
+
+class FakeResponse:
+    def __init__(self, body, status=200):
+        self.body, self.status_code = body, status
+
+    def json(self):
+        return self.body
+
+    def raise_for_status(self):
+        pass
+
+
+class FakeFetch:
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, url, **kwargs):
+        self.calls.append(url)
+        return FakeResponse({"ip": url.rsplit("/", 1)[-1], "noise": True, "riot": False, "classification": "malicious"})
+
+
+def test_parse_cymru_sample():
+    from analysis.enrich import parse_cymru
+    info = parse_cymru(CYMRU)
+    assert set(info) == {"8.8.8.8", "202.97.0.1"}
+    assert str(info["8.8.8.8"]["asn"]) == "15169"
+    assert info["8.8.8.8"]["country"] == "US" and info["8.8.8.8"]["as_name"] == "GOOGLE, US"
+    assert info["202.97.0.1"]["country"] == "CN"
+
+
+def test_threatdefence_ignores_comments():
+    from analysis.enrich import load_threatdefence
+    assert load_threatdefence("# feed\n\n1.2.3.4\n 5.6.7.8 \n# 9.9.9.9\n") == {"1.2.3.4", "5.6.7.8"}
+
+
+def test_label_precedence():
+    from analysis.enrich import label_ip
+    gn = {"1.2.3.4": {"classification": "benign", "riot": False}}
+    label, sources = label_ip("1.2.3.4", {"1.2.3.4"}, gn)
+    assert label == "ai_agent_infra" and len(sources) == 2
+
+
+def test_label_each_rung():
+    from analysis.enrich import label_ip
+    gn = {"a": {"classification": "malicious", "riot": False},
+          "b": {"classification": "benign", "riot": False},
+          "c": {"classification": "unknown", "riot": True},
+          "d": {"classification": "unchecked"},
+          "e": {"classification": "unknown", "riot": False}}
+    assert [label_ip(ip, set(), gn)[0] for ip in "abcdef"] == [
+        "known_malicious", "known_benign_scanner", "known_benign_scanner", "unchecked", "unknown", "unknown"]
+
+
+def test_greynoise_cap_marks_unchecked(tmp_path):
+    from analysis.enrich import greynoise_lookup
+    fetch = FakeFetch()
+    out = greynoise_lookup(["1.1.1.1", "2.2.2.2"], str(tmp_path / "gn.json"), max_lookups=1, fetch=fetch)
+    assert len(fetch.calls) == 1 and fetch.calls[0].endswith("/1.1.1.1")
+    assert out["2.2.2.2"] == {"classification": "unchecked"}
+
+
+def test_greynoise_uses_cache(tmp_path):
+    from analysis.enrich import greynoise_lookup
+    cache = str(tmp_path / "gn.json")
+    greynoise_lookup(["1.1.1.1"], cache, fetch=FakeFetch())
+    fetch = FakeFetch()
+    out = greynoise_lookup(["1.1.1.1"], cache, fetch=fetch)
+    assert fetch.calls == [] and out["1.1.1.1"]["classification"] == "malicious"
+
+
+def test_returns_and_gap():
+    from analysis.enrich import enrich
+    t = pd.to_datetime(["2026-12-05T01:00Z", "2026-12-05T03:00Z", "2026-12-06T03:00Z", "2026-12-07T09:00Z"], utc=True)
+    sessions = pd.DataFrame({"session": list("abcd"), "src_ip": ["8.8.8.8"] * 4, "start": t, "end": t})
+    scans = pd.DataFrame({"srcaddr": ["8.8.8.8"], "ports": [[23, 6379]]})
+    from analysis.enrich import parse_cymru
+    row = enrich(sessions, scans, set(), {}, parse_cymru(CYMRU)).set_index("ip").loc["8.8.8.8"]
+    assert row["sessions"] == 4 and row["returns"] == 2
+    assert row["max_gap_hours"] == 30
+    assert list(row["scanned_ports"]) == [23, 6379]
+    assert row["country"] == "US" and row["label"] == "unknown"

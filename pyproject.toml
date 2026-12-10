@@ -1,0 +1,11 @@
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "--strict-markers"
+xfail_strict = true
+markers = [
+    "local: needs the local Cowrie stack (HONEYPOT_LOCAL=1)",
+    "aws: needs the deployed honeypot (HONEYPOT_AWS=1 or HONEYPOT_SSM=1, profile honeypot)",
+    "data: needs exported data in data/",
+    "stopship: the lock-down set; run as in tests/conftest.py, every test must pass, none skip",
+]

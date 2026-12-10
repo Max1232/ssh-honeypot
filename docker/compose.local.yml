@@ -1,0 +1,27 @@
+# Local Cowrie for testing: the pinned image unchanged, config bind-mounted, published to 127.0.0.1 only.
+# Never run wget or curl in a local session: this container has no egress block.
+# Before the first run (Cowrie runs as uid 999):
+#   sudo install -d -o 999 -g 999 -m 755 ../data/local/log ../data/local/tty
+#   sudo install -d -o 999 -g 999 -m 700 ../data/local/state
+# The hardening below mirrors the instance's docker run, so the local test proves it.
+services:
+  cowrie:
+    image: cowrie/cowrie:3.1.8@sha256:115ed9b682dce64a112d6185dcd64c94969599e5b63f13c3e85927a9b2f0292f
+    ports:
+      - "127.0.0.1:2222:2222"
+    network_mode: bridge
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 256
+    mem_limit: 512m
+    logging:
+      driver: json-file
+      options: {max-size: 50m, max-file: "2"}
+    tmpfs:
+      - /cowrie/cowrie-git/var/lib/cowrie/downloads:size=64m,uid=999,gid=999,mode=0700
+    volumes:
+      - ./cowrie.cfg:/cowrie/cowrie-git/etc/cowrie.cfg:ro
+      - ./userdb.txt:/cowrie/cowrie-git/etc/userdb.txt:ro
+      - ../data/local/state:/cowrie/cowrie-git/var/lib/cowrie
+      - ../data/local/log:/cowrie/cowrie-git/var/log/cowrie
+      - ../data/local/tty:/cowrie/cowrie-git/var/lib/cowrie/tty

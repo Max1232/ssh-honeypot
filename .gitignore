@@ -1,0 +1,28 @@
+# CDK: synth output and the lookup cache (holds the account ID) never leave this machine
+cdk.out/
+cdk.context.json
+node_modules/
+
+# Exported honeypot data (attacker IPs, TTY logs, flow logs)
+data/
+
+# Python
+.venv/
+__pycache__/
+.env
+.pytest_cache/
+.env.*
+
+# Generated report: built from attacker data. Add the final one with `git add -f report/REPORT.md`
+# only after the scrub check in docs/RUNBOOK.md (search it for every honeypot and operator IP) is clean.
+report/
+
+# Keys and certificates
+*.pem
+*.key
+
+# Editors and OS
+.vscode/
+.idea/
+*.swp
+.DS_Store

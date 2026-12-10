@@ -1,0 +1,21 @@
+# Cowrie 3.1.8 default userdb (src/cowrie/data/etc/userdb.example, BSD-3-Clause, see THIRD-PARTY-NOTICES.md), plus the validation users.
+# Format user:x:password. "*" matches anything, a "!" prefix denies, the first matching line wins.
+
+# Never accepted. val-locked lets the local test prove this file is the one Cowrie reads.
+val-locked:x:!pw
+val-locked:x:!*
+
+# Validation sessions (docs/validation.md), excluded from the real-attacker analysis.
+val-script:x:*
+val-human:x:*
+val-agent:x:*
+
+# Default contents
+root:x:!root
+root:x:!123456
+root:x:!/honeypot/i
+root:x:*
+tomcat:x:*
+oracle:x:*
+*:x:somepassword
+*:x:*
