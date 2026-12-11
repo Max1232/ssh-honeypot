@@ -58,3 +58,21 @@ def test_ports_grouped_per_source():
     assert list(row["ports"]) == [2375, 6379]
     assert int(row["packets"]) == 6 and int(row["rejected"]) == 2
     assert row["first_seen"] < row["last_seen"]
+
+
+def test_https_replies_dropped():
+    from analysis.flows import inbound_scans, parse_flow_lines
+    def rec(src, sport, dport, action, proto=6):
+        return f"2 {ACCOUNT} eni-0abc {src} {PRIVATE} {sport} {dport} {proto} 9 900 1764928800 1764928860 {action} OK"
+    df = parse_flow_lines([
+        rec("192.0.2.80", 443, 51515, "ACCEPT"),   # reply to the instance's own HTTPS call
+        rec("192.0.2.81", 443, 40000, "REJECT"),   # late reply, no longer tracked
+        rec("192.0.2.82", 0, 0, "ACCEPT", 1),      # ICMP reply
+        rec("203.0.113.9", 443, 22, "ACCEPT"),     # attacker from :443 to SSH: kept
+        rec("203.0.113.10", 443, 6379, "REJECT"),  # from :443 to a service port: kept
+        rec("203.0.113.11", 5000, 53, "REJECT", 17),  # UDP scan: kept
+    ])
+    assert list(inbound_scans(df, PRIVATE, None)["srcaddr"]) == ["203.0.113.10", "203.0.113.11", "203.0.113.9"]
+    assert parse_flow_lines([]).empty
+    assert inbound_scans(df.iloc[:0], PRIVATE, None).columns.tolist() == [
+        "srcaddr", "ports", "first_seen", "last_seen", "packets", "rejected"]
