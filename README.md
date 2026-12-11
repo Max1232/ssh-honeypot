@@ -17,7 +17,7 @@ A honeypot is also a liability if it is built carelessly. An attacker who can us
 ## Status
 
 - **Built and tested:** the CDK stack, the Cowrie config, the S3 sync, the export, the TTY log reader, the report builder, the lock-down tests and the secret scan.
-- **Running:** the honeypot is deployed and collecting data.
+- **Running:** the honeypot is deployed and collecting data. Preliminary counts from the first week are in [`docs/status.md`](docs/status.md).
 - **In progress:** the analysis modules (`analysis/flows.py`, `enrich.py`, `mitre.py`, `campaigns.py`, `actors.py`). Their tests were written first and are already in the repo, so those tests are marked as expected failures until each module lands. The written report comes after the data phase.
 
 ## Architecture
