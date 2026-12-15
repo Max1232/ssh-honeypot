@@ -1,6 +1,10 @@
-"""Build report/REPORT.md from the exported data.
+"""Build the report from the exported data, in three stages (docs/RUNBOOK.md "Report"):
 
-CLI: MY_IP=<ip>[,<ip>...] AWS_ACCOUNT_ID=<id> python -m analysis.report   (the honeypot's IPs from data/meta.json)
+  scripts/analysis_run.sh python -m analysis.report ips     container: data/derived/lookup-ips.txt
+  python -m analysis.enrich lookup                          host, network: data/cache/greynoise.json, cymru.txt
+  scripts/analysis_run.sh python -m analysis.report build   container: data/derived/REPORT.md
+
+MY_IP=<ip>[,<ip>...] is needed by every stage, AWS_ACCOUNT_ID=<id> by build. The honeypot's IPs come from data/meta.json.
 
 Every attacker-controlled string (commands, usernames, passwords, client versions, IPs, AS names) goes
 through safe() before it reaches the report: control characters removed, URLs and dots defanged,
@@ -217,36 +221,38 @@ def build_report(*, baseline: dict, ips: pd.DataFrame, scans: pd.DataFrame, sess
     return "\n".join(md)
 
 
-def main() -> None:  # pragma: no cover - glue over the data/ directory, run by hand
+def _tables(my_ip: str):  # pragma: no cover - glue over data/, run in the container
+    """Every table both stages need, computed the same way each time, so stage build sees stage ips' IP list."""
     import glob
     import gzip
     import json
     import os
 
-    from analysis import actors, campaigns, enrich, flows, ttylog
+    from analysis import actors, campaigns, flows, ttylog
     from analysis.load import build_sessions, load_events, real_sessions
 
-    my_ip, account = os.environ.get("MY_IP"), os.environ.get("AWS_ACCOUNT_ID")
     mine = own_ips(my_ip)
-    if not mine:
-        raise SystemExit("set MY_IP to the operator's IP(s), comma-separated, so own sessions are left out")
-    account = re.sub(r"[- ]", "", account or "")
-    if not re.fullmatch(r"\d{12}", account):
-        raise SystemExit("set AWS_ACCOUNT_ID to the 12-digit account ID so the report can scrub it")
-    meta = json.load(open("data/meta.json"))
+    with open("data/meta.json") as fh:
+        meta = json.load(fh)
     private_ips = sorted(honeypot_ips(meta, private_only=True))  # every deploy, recorded at export
     if not private_ips:
         raise SystemExit("data/meta.json records no deploy: run python -m analysis.export")
     events = load_events("data/events")
     sessions = build_sessions(events, my_ip)
+    unreadable = 0
 
     def actor(row):
+        nonlocal unreadable
         # Cowrie marked the TTY file a duplicate: it holds the first session's timing, not this one's,
         # so this session's actor cannot be read from it.
         if row.tty_duplicate:
             return "unknown", "low"
         path = tty_path(row.ttylog)
-        chunks = ttylog.read(path) if path and os.path.exists(path) else []
+        try:
+            chunks = ttylog.read(path) if path and os.path.exists(path) else []
+        except OSError:
+            unreadable += 1
+            chunks = []
         return actors.classify(actors.features(chunks))
 
     sessions[["actor_label", "actor_confidence"]] = [actor(r) for r in sessions.itertuples()]
@@ -256,29 +262,93 @@ def main() -> None:  # pragma: no cover - glue over the data/ directory, run by 
     grouped, camps = campaigns.group(real[~real["src_ip"].isin(excluded)])
     lines = []
     for f in sorted(glob.glob("data/flowlogs/**/*.gz", recursive=True)):
-        with gzip.open(f, "rt") as fh:
-            lines += fh.readlines()
+        try:
+            with gzip.open(f, "rt") as fh:
+                lines += fh.readlines()
+        except (OSError, EOFError, UnicodeDecodeError):
+            unreadable += 1
     flow = flows.parse_flow_lines(lines)
     # One honeypot over several deploys: map every deploy's private IP to one so a source is one row.
     flow.loc[flow["dstaddr"].isin(private_ips), "dstaddr"] = private_ips[0]
     scans = flows.inbound_scans(flow, private_ips[0], None)
     scans = scans[~scans["srcaddr"].isin(excluded)]
-    ranked = grouped["src_ip"].value_counts().index.tolist()
+    ranked = grouped["src_ip"].value_counts().index.tolist()  # most active SSH sources first
     ips = ranked + sorted(set(scans["srcaddr"]) - set(ranked))
-    td = enrich.load_threatdefence(open("data/cache/threatdefence-ipv4.txt").read())
-    gn = enrich.greynoise_lookup(ips, "data/cache/greynoise.json")
-    asn = enrich.parse_cymru(enrich.cymru_lookup(ips))
-    table = enrich.enrich(grouped, scans, td, gn, asn)
-    report = build_report(
-        baseline=baseline(events, meta["launch_time"], mine), ips=table, scans=scans,
-        sessions=pd.concat([grouped, sessions[sessions["is_validation"] & sessions["src_ip"].isin(mine)]], ignore_index=True),
-        campaigns=camps, td_sha=open("data/cache/threatdefence.sha").read().strip(),
-        foreign_marker_ips=len(markers - mine))
-    os.makedirs("report", exist_ok=True)
-    with open("report/REPORT.md", "w") as fh:
-        fh.write(scrub(report, ",".join(sorted(excluded | honeypot_ips(meta))), account))
-    print("wrote report/REPORT.md")
+    return dict(meta=meta, events=events, sessions=sessions, grouped=grouped, camps=camps, scans=scans,
+                ips=ips, mine=mine, markers=markers, excluded=excluded, unreadable=unreadable)
+
+
+def _write_derived(name: str, text: str) -> None:  # pragma: no cover - run in the container
+    """data/derived/<name> through a temp file and os.replace: never half-written, never through a link."""
+    import os
+    import tempfile
+
+    fd, tmp = tempfile.mkstemp(dir="data/derived", prefix=".tmp-")
+    try:
+        with os.fdopen(fd, "w") as fh:
+            fh.write(text)
+        os.replace(tmp, os.path.join("data/derived", name))
+    except BaseException:
+        os.unlink(tmp)
+        raise
+
+
+def main(argv=None) -> int:  # pragma: no cover - glue over the data/ directory, run in the container
+    """Stage ips: data/derived/lookup-ips.txt. Stage build: data/derived/REPORT.md. See docs/RUNBOOK.md."""
+    import os
+    import sys
+
+    from analysis import enrich
+
+    stage = (argv if argv is not None else sys.argv[1:])[:1]
+    if stage not in (["ips"], ["build"]):
+        print("usage: python -m analysis.report ips|build", file=sys.stderr)
+        return 2
+    my_ip, account = os.environ.get("MY_IP"), os.environ.get("AWS_ACCOUNT_ID")
+    if not own_ips(my_ip):
+        print("set MY_IP to the operator's IP(s), comma-separated, so own sessions are left out", file=sys.stderr)
+        return 2
+    account = re.sub(r"[- ]", "", account or "")
+    if stage == ["build"] and not re.fullmatch(r"\d{12}", account):
+        print("set AWS_ACCOUNT_ID to the 12-digit account ID so the report can scrub it", file=sys.stderr)
+        return 2
+    try:
+        t = _tables(my_ip)
+        print(f"sessions: {len(t['sessions'])}")
+        print(f"scan sources: {len(t['scans'])}")
+        print(f"unreadable files: {t['unreadable']}")
+        ips = [ip for ip in t["ips"] if enrich.is_lookup_ip(ip)]
+        if stage == ["ips"]:
+            print(f"skipped ips: {len(t['ips']) - len(ips)}")
+            _write_derived("lookup-ips.txt", "".join(f"{ip}\n" for ip in ips))
+            print(f"lookup ips: {len(ips)}")
+            return 0
+        with open("data/cache/threatdefence-ipv4.txt") as fh:
+            td = enrich.load_threatdefence(fh.read())
+        with open("data/cache/threatdefence.sha") as fh:
+            td_sha = fh.read().strip()
+        gn = enrich.greynoise_lookup(ips, "data/cache/greynoise.json", max_lookups=0)  # cache only
+        with open("data/cache/cymru.txt") as fh:
+            asn = enrich.parse_cymru(fh.read())
+        table = enrich.enrich(t["grouped"], t["scans"], td, gn, asn)
+        sessions, mine = t["sessions"], t["mine"]
+        report = build_report(
+            baseline=baseline(t["events"], t["meta"]["launch_time"], mine), ips=table, scans=t["scans"],
+            sessions=pd.concat([t["grouped"], sessions[sessions["is_validation"] & sessions["src_ip"].isin(mine)]],
+                               ignore_index=True),
+            campaigns=t["camps"], td_sha=td_sha, foreign_marker_ips=len(t["markers"] - mine))
+        checked = sum(v["classification"] != "unchecked" for v in gn.values())
+        report = report.rstrip("\n") + (f"\n- GreyNoise checked {checked} of {len(ips)} IPs (the most active SSH "
+                                         "sources); the rest are labelled unchecked.\n")
+        report = scrub(report, ",".join(sorted(t["excluded"] | honeypot_ips(t["meta"]))), account)
+        _write_derived("REPORT.md", report)
+        print(f"report lines: {report.count(chr(10))}")
+        return 0
+    except (OSError, ValueError, KeyError) as e:
+        # The type only: a message could carry a path or attacker text. Details stay in data/derived.log.
+        print(f"report {stage[0]} failed: {type(e).__name__}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

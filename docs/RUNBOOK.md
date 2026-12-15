@@ -182,13 +182,50 @@ tar --exclude=data/local --exclude=data/cw -cf - data | age -p > ~/hp-data-$(dat
 
 The archive goes outside the repo, so it can never be committed. No `ok`: the archive is incomplete. `data/local` and `data/cw` hold only local test runs. Copy the archive to the backup host and compare `sha256sum` on both sides before you delete the local copy. Test-decrypt the first archive once (`age -d <archive> | tar -t | wc -l`). Each archive is a full copy, so keeping the two newest is enough. Keep the passphrase out of every file.
 
-## Report
+## Safe-read container
+
+`data/events/` and `data/tty/` hold bytes the attackers chose. Code that reads them runs only in the analysis container, never on the host:
 
 ```bash
-MY_IP="$MY_IP" AWS_ACCOUNT_ID="$AWS_ACCOUNT_ID" .venv/bin/python -m analysis.report
+docker buildx build -f docker/analysis.Dockerfile -t hp-analysis --load .   # once, and after requirements.txt changes
+scripts/analysis_run.sh python -m analysis.report ips                      # example run
 ```
 
-Both variables are required. The report removes the operator's IPs, every recorded honeypot IP and the account ID from `report/REPORT.md`, raw, defanged, dashed (`ec2-a-b-c-d`, `ip-a-b-c-d`) or zero-padded.
+What `scripts/analysis_run.sh` enforces:
+
+- `--network none`: no network inside, so nothing read from `data/` can leave.
+- `--read-only` and read-only mounts of `analysis/` and `data/`: the run cannot change the code, the export or the caches.
+- One writable directory, `data/derived/`, emptied before every run, so no old output looks like the new one.
+- `--user` set to your own UID, `--cap-drop ALL`, `--security-opt no-new-privileges`: not root, and no way to become root.
+- `--memory 4g --memory-swap 4g --pids-limit 128` and a timeout (`HP_TIMEOUT`, default 1800 s).
+- The terminal shows only count lines (`sessions: 2111`) and the exit code. Everything else goes to `data/derived.log`, which the container cannot write.
+
+Check that the lock-down holds (fake data only; builds the image):
+
+```bash
+HONEYPOT_CONTAINER=1 .venv/bin/pytest -v tests/test_container.py
+```
+
+The build reads only `requirements.txt` (`docker/analysis.Dockerfile.dockerignore`), so `data/` never enters the build context. Build with `docker buildx`; the legacy builder ignores that file.
+
+## Report
+
+Three stages. Only the middle one has a network, and it never reads `data/events/` or `data/tty/`.
+
+```bash
+# 1. Container: the IP list, public IPv4 only, most active SSH sources first
+scripts/analysis_run.sh python -m analysis.report ips
+# 2. Host, network on: GreyNoise (at most 10 lookups by default) and Team Cymru for that list
+MY_IP="$MY_IP" .venv/bin/python -m analysis.enrich lookup
+# 3. Container, no network: the report from the cached answers
+scripts/analysis_run.sh python -m analysis.report build
+```
+
+Run all three from the repo root. Stage 2 always uses `./data` and ignores `HP_DATA`. Stage 2 checks every line of `data/derived/lookup-ips.txt` before any network call: one bad line aborts the run, and the message names only line numbers. It drops the operator's and the honeypot's IPs again, and refuses to read the file through a link. A `GREYNOISE_API_KEY` in the environment is sent as the `key` header; it is never printed or cached. On a 401, a 429 or any other error from GreyNoise it stops, prints `greynoise stopped: <code>`, and the rest stay `unchecked`.
+
+Stage 3 writes `data/derived/REPORT.md`. Run the checks below on it, then copy it with `install -m 644 data/derived/REPORT.md report/REPORT.md` only if `test -f data/derived/REPORT.md -a ! -L data/derived/REPORT.md` passes.
+
+`MY_IP` is required by every stage and `AWS_ACCOUNT_ID` by stage 3. The report removes the operator's IPs, every recorded honeypot IP and the account ID from `report/REPORT.md`, raw, defanged, dashed (`ec2-a-b-c-d`, `ip-a-b-c-d`) or zero-padded.
 
 Before publishing the report, search it for the octets of every honeypot and operator IP by hand, for example `grep -nE '203.{0,4}0.{0,4}113.{0,4}7' report/REPORT.md` for `203.0.113.7`. Forms an attacker typed that the scrub does not catch, such as a backslash-escaped `203\.0\.113\.7` or the address as one decimal integer, must be removed by hand.
 

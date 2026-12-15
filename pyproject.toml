@@ -7,5 +7,6 @@ markers = [
     "local: needs the local Cowrie stack (HONEYPOT_LOCAL=1)",
     "aws: needs the deployed honeypot (HONEYPOT_AWS=1 or HONEYPOT_SSM=1, profile honeypot)",
     "data: needs exported data in data/",
+    "container: builds and runs the safe-read container (HONEYPOT_CONTAINER=1)",
     "stopship: the lock-down set; run as in tests/conftest.py, every test must pass, none skip",
 ]

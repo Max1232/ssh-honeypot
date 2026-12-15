@@ -98,3 +98,30 @@ def test_returns_and_gap():
     assert row["max_gap_hours"] == 30
     assert list(row["scanned_ports"]) == [23, 6379]
     assert row["country"] == "US" and row["label"] == "unknown"
+
+
+def test_lookup_ips_gate():
+    from analysis.enrich import lookup_ips
+    assert lookup_ips("8.8.8.8\n1.1.1.1\n8.8.8.8\n", exclude={"1.1.1.1"}) == ["8.8.8.8"]
+    for bad in ["10.0.0.1", "100.64.0.1", "224.0.0.1", "::1", "8.8.8.8 ", "8.8.8.8\r", "08.8.8.8"]:
+        with pytest.raises(ValueError, match=r"line\(s\) \[2\]") as e:
+            lookup_ips(f"8.8.8.8\n{bad}\n")
+        assert bad.strip() not in str(e.value)
+
+
+def test_greynoise_cache_only_readonly(tmp_path):
+    import os
+    from analysis.enrich import greynoise_lookup
+    cache = tmp_path / "gn.json"
+    cache.write_text(json.dumps({"1.1.1.1": {"classification": "malicious", "noise": True, "riot": False}}))
+    before = (cache.read_bytes(), cache.stat().st_mtime_ns)
+    os.chmod(tmp_path, 0o555)
+    try:
+        fetch = FakeFetch()
+        out = greynoise_lookup(["1.1.1.1", "2.2.2.2"], str(cache), max_lookups=0, fetch=fetch)
+    finally:
+        os.chmod(tmp_path, 0o755)
+    assert fetch.calls == []
+    assert out == {"1.1.1.1": {"classification": "malicious", "noise": True, "riot": False},
+                   "2.2.2.2": {"classification": "unchecked"}}
+    assert (cache.read_bytes(), cache.stat().st_mtime_ns) == before
