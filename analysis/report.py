@@ -37,6 +37,9 @@ LIMITS = [
     "Sessions that share a TTY file (Cowrie marks them duplicate) cannot be labelled from their own timing.",
     "IP labels depend on GreyNoise (capped lookups, so some IPs stay unchecked) and on the ThreatDefence feed at one commit.",
     "The public IP of the first deploy (2026-12-03) was not recorded, so the report cannot redact it if attacker text holds it.",
+    "ATT&CK techniques come from keyword rules over the typed commands: a keyword inside quoted text counts, a hidden "
+    "command (base64, variables) is missed, and user discovery (w) is not mapped. Reading "
+    "/etc/passwd counts as T1003.008. Login guessing is not tagged; the login counts show it.",
 ]
 
 _MD = re.compile(r"([\\`*_{}\[\]()#+!|~])")

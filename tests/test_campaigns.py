@@ -51,9 +51,8 @@ def test_different_hassh_different_campaign():
 @MITRE
 def test_techniques_for_dropper():
     from analysis import mitre
-    assert mitre.techniques(["uname -a", "wget http://x/y", "chmod +x y"], True) == \
-        ["T1082", "T1105", "T1110.001", "T1222.002"]
-    assert mitre.techniques(["ls"], False) == []
+    assert mitre.techniques(["uname -a", "wget http://x/y", "chmod +x y"]) == ["T1082", "T1105", "T1222.002"]
+    assert mitre.techniques(["ls"]) == []
 
 
 @CAMPAIGNS
@@ -61,7 +60,7 @@ def test_login_only_session_has_campaign():
     from analysis.campaigns import group
     s, camps = group(sessions(("a", "203.0.113.1", "h1", "SSH-2.0-libssh", [], FAIL)))
     assert camps.iloc[0]["kind"] == "login"
-    assert s.loc[0, "techniques"] == ["T1110.001"]
+    assert s.loc[0, "techniques"] == []  # login guessing is not tagged (2026-12-15)
 
 
 @CAMPAIGNS
