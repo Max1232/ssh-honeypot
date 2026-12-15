@@ -31,9 +31,10 @@ RULES: list[tuple[str, str, str]] = [
      "T1496.001", "Resource Hijacking: Compute Hijacking"),
     # /bin/ps counts, a URL or path ending in /ps or /top does not
     (r"(?<![\w./-])(?:/(?:usr/)?s?bin/)?(?:ps|top)" + _E, "T1057", "Process Discovery"),
-    # echo -e with only hex escapes: prints text only if the shell expands them, a test for emulated shells
-    (r"\becho\s+-e\s+[\x22\x27]?(?:\\x[0-9a-fA-F]{2})+[\x22\x27]?(?=\s*(?:$|[;&|]))", "T1497.001",
-     "Virtualization/Sandbox Evasion: System Checks"),
+    # echo -e with only hex escapes prints a marker string to confirm commands run (SANS ISC 31064); Cowrie
+    # v3.1.8 decodes it as bash does (commands/base.py:129-176) and no source calls it a honeypot check
+    (r"\becho\s+-e\s+[\x22\x27]?(?:\\x[0-9a-fA-F]{2})+[\x22\x27]?(?=\s*(?:$|[;&|]))", "T1059.004",
+     "Command and Scripting Interpreter: Unix Shell"),
     # the whole command is echo plus one bare word: a check that the shell runs commands
     (r"^\s*echo\s+\w+\s*$", "T1059.004", "Command and Scripting Interpreter: Unix Shell"),
 ]

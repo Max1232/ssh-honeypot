@@ -100,6 +100,38 @@ def test_safe_defangs_every_scheme():
         assert not re.search(r"(?i)(javascript|vbscript|data):", safe(raw)), raw
 
 
+def test_no_fingerprint_count_and_shell_limit():
+    out = _report(sessions=_sessions([{}, {"campaign_id": None}, {"campaign_id": None}]))
+    assert "not grouped: 2" in out
+    assert "T1059.004 (Unix shell) is tagged on any session that ran an echo check" in out
+
+
+def test_campaigns_table_capped():
+    rows = [{"campaign_id": f"C{i:08d}", "sessions": i + 1} for i in range(23)]
+    out = _report(campaigns=pd.concat([_campaigns(**r) for r in rows], ignore_index=True))
+    assert sum(l.startswith("| C") for l in out.splitlines()) == 20
+    assert "| C00000022 |" in out and "| C00000002 |" not in out  # biggest kept
+    assert "3 smaller campaigns, 6 sessions, not listed" in out  # sessions 1 + 2 + 3
+    out = _report(campaigns=pd.concat([_campaigns(**r) for r in rows[:20]], ignore_index=True))
+    assert sum(l.startswith("| C") for l in out.splitlines()) == 20 and "not listed" not in out
+
+
+def test_long_command_list_marked():
+    out = _report(campaigns=_campaigns(kind="cmd", example_commands=["a", "b", "c", "d", "e"], commands=8))
+    assert "(first 5 of 8 commands)" in out
+    assert "first 5 of" not in _report(campaigns=_campaigns(kind="cmd", example_commands=["a"], commands=1))
+
+
+def test_cut_short_line():
+    rows = [dict(campaign_id="Cparent00", kind="cmd", sessions=10, commands=74, prefix_of=None),
+            dict(campaign_id="Ckid00001", kind="cmd", sessions=1, commands=53, prefix_of="Cparent00"),
+            dict(campaign_id="Ckid00002", kind="cmd", sessions=1, commands=69, prefix_of="Cparent00")]
+    out = _report(campaigns=pd.concat([_campaigns(**r) for r in rows], ignore_index=True))
+    assert "2 campaigns (2 sessions) are most likely cut-short runs of campaign Cparent00: their commands are its " \
+           "first 53–69 of 74, with the same HASSH. Why they stopped is not known." in out
+    assert "cut-short" not in _report()
+
+
 def test_campaign_fields_escaped():
     out = _report(campaigns=_campaigns(campaign_id="C<b>x</b>|y", kind="**k**", techniques=["T1<i>|z"]))
     for bad in ("<b>", "<i>", "**k**", "x</b>|y", "T1<i>|z"):

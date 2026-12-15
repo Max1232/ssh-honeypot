@@ -26,7 +26,7 @@ CASES = [
     ("scp -t /bin/abc", ["T1105"]),
     ("LC_ALL=C top -bn1", ["T1057"]),
     ("ps aux", ["T1057"]),
-    ('echo -e "\\x68\\x69"', ["T1497.001"]),
+    ('echo -e "\\x68\\x69"', ["T1059.004"]),
     ("echo hi", ["T1059.004"]),
     # near misses
     ("cat /etc/passwd", ["T1003.008"]),

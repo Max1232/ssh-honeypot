@@ -32,7 +32,7 @@ fake shell never returns IMDS credentials, and that only port 22 accepts connect
 
 LIMITS = [
     "One sensor, one region, one IP: the traffic is a sample, not a census.",
-    "Login-only sessions are grouped by client fingerprint (HASSH and version) alone, which is coarse.",
+    "Login-only and connect-only sessions are grouped by client fingerprint (HASSH and version) alone, which is coarse.",
     "Actor labels come from TTY timing heuristics calibrated on three validation sessions. They are likely, not certain.",
     "Sessions that share a TTY file (Cowrie marks them duplicate) cannot be labelled from their own timing.",
     "IP labels depend on GreyNoise (capped lookups, so some IPs stay unchecked) and on the ThreatDefence feed at one commit.",
@@ -40,11 +40,15 @@ LIMITS = [
     "ATT&CK techniques come from keyword rules over the typed commands: a keyword inside quoted text counts, a hidden "
     "command (base64, variables) is missed, and user discovery (w) is not mapped. Reading "
     "/etc/passwd counts as T1003.008. Login guessing is not tagged; the login counts show it.",
+    "T1059.004 (Unix shell) is tagged on any session that ran an echo check (a one-word echo or a hex-escaped "
+    "echo -e). It means only that the session sent a shell command, so its count is not evidence of what attackers "
+    "did with the shell.",
 ]
 
 _MD = re.compile(r"([\\`*_{}\[\]()#+!|~])")
 _INVISIBLE = {"Cc", "Cf", "Zl", "Zp"}  # controls, format chars (RTL override, zero-width), line/para separators
 MAX_FIELD = 200
+MAX_CAMPAIGNS = 20  # rows in the campaigns table; the rest get one summary line
 # A dot between IP octets, raw or as safe() writes it (\[.\]), or defanged without escapes ([.]).
 _SEP = r"(?:\.|\\\[\.\\\]|\[\.\])"
 # Between octets also a dash, as in AWS host names (ec2-203-0-113-7..., ip-10-42-0-5); not in the
@@ -163,6 +167,33 @@ def _tech(t) -> str:
     return t if isinstance(t, str) and _TECH.fullmatch(t) else safe(t)
 
 
+def _more(n) -> str:
+    """A note when a campaign's command list is longer than the 5 examples shown."""
+    try:
+        n = int(n)
+    except (TypeError, ValueError):
+        return ""
+    return f" (first 5 of {n} commands)" if n > 5 else ""
+
+
+def _cut_short(campaigns: pd.DataFrame, listed: set) -> list[str]:
+    """One line per campaign that others are prefixes of (campaigns.prefix_of), built from the table."""
+    if "prefix_of" not in campaigns or "commands" not in campaigns:
+        return []
+    n_of = dict(zip(campaigns["campaign_id"], campaigns["commands"]))
+    lines = []
+    for parent, kids in campaigns[campaigns["prefix_of"].notna()].groupby("prefix_of", sort=True):
+        lo, hi = int(kids["commands"].min()), int(kids["commands"].max())
+        span = f"{lo}" if lo == hi else f"{lo}–{hi}"
+        total = n_of.get(parent)
+        of = f" of {int(total)}" if pd.notna(total) else ""
+        hidden = "" if parent in listed else " (not listed)"
+        lines += [f"{len(kids)} campaigns ({int(kids['sessions'].sum())} sessions) are most likely cut-short runs of "
+                  f"campaign {safe(parent)}{hidden}: their commands are its first {span}{of}, with the same HASSH. "
+                  "Why they stopped is not known.", ""]
+    return lines
+
+
 def _list(values) -> str:
     return "; ".join(safe(v) for v in (values if isinstance(values, (list, tuple)) else []))
 
@@ -200,14 +231,33 @@ def build_report(*, baseline: dict, ips: pd.DataFrame, scans: pd.DataFrame, sess
     md += [f"IPs that both scanned and tried SSH: {len(both)}", ""] + [f"- {safe(ip)}" for ip in both] + [""]
 
     md += ["## Campaigns", ""]
+    campaigns = campaigns.sort_values("sessions", ascending=False, kind="stable")  # defensive: group() sorts too
+    cut = _cut_short(campaigns, set(campaigns["campaign_id"].iloc[:MAX_CAMPAIGNS]))
+    rest = campaigns.iloc[MAX_CAMPAIGNS:]
+    campaigns = campaigns.iloc[:MAX_CAMPAIGNS]
     md += _table(
         ["campaign", "kind", "sessions", "IPs", "first seen", "last seen", "techniques", "top usernames", "example commands"],
         [[safe(r.campaign_id), safe(r.kind), int(r.sessions), int(r.ips), _ts(r.first_seen), _ts(r.last_seen),
           "; ".join(_tech(t) for t in (r.techniques if isinstance(r.techniques, (list, tuple)) else [])),
-          _list(r.top_usernames), _list(r.example_commands)] for r in campaigns.itertuples()]) + [""]
+          _list(r.top_usernames), _list(r.example_commands) + _more(getattr(r, "commands", 0))]
+         for r in campaigns.itertuples()]) + [""]
+    if len(rest):
+        md += [f"{len(rest)} smaller campaigns, {int(rest['sessions'].sum())} sessions, not listed", ""]
+    md += cut
     tech = Counter(t for ts in real.get("techniques", pd.Series(dtype=object)) for t in (ts or []))
     md += _table(["ATT&CK technique", "sessions"], [[_tech(t), n] for t, n in tech.most_common()]) + [""]
-    md += ["Login-only sessions are grouped by client fingerprint alone, so one campaign row can hold unrelated bots.", ""]
+    md += ["A campaign is a group of sessions with the same SSH client fingerprint (HASSH) that sent the same "
+           "normalized commands: IPv4 addresses, URLs with a scheme (x://), random file names in paths (a path "
+           "component of 20 or more characters holding a digit), numbers inside $((...)) and long numbers "
+           "(runs of 4 or more digits or hex characters that hold a digit) are masked. It is not one actor: a HASSH "
+           "identifies a client implementation, which many unrelated users can share, and a campaign resting on one "
+           "generic command (an echo or uname) can join unrelated clients; the IPs column shows how many sources it has. Kinds: cmd sent commands; login has a recorded login attempt (password or public "
+           "key) but no command; connect has neither (this can include probes and some auth attempts Cowrie does not "
+           "log). Example commands are a campaign's first 5, shown normalized and lower-cased; in them, <HOST> and <TOKEN> also replace "
+           "bare domain names and long tokens such as wallet addresses.", ""]
+    if "campaign_id" in real:
+        md += [f"Sessions with no client fingerprint (sent no complete line and no key exchange), not grouped: "
+               f"{int(real['campaign_id'].isna().sum())}", ""]
 
     md += ["## Actors", "", "Validation sessions:", ""]
     md += _table(["marker", "expected", "result"],
