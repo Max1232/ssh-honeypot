@@ -52,6 +52,16 @@ def test_threatdefence_ignores_comments():
     assert load_threatdefence("# feed\n\n1.2.3.4\n 5.6.7.8 \n# 9.9.9.9\n") == {"1.2.3.4", "5.6.7.8"}
 
 
+def test_threatdefence_unpacks_small_ranges():
+    from analysis.enrich import load_threatdefence
+    td = load_threatdefence("1.2.3.4\n10.0.0.0/30\n192.0.2.7/24\n")
+    assert td == {"1.2.3.4", "10.0.0.0", "10.0.0.1", "10.0.0.2", "10.0.0.3"} | {f"192.0.2.{i}" for i in range(256)}
+    for bad in ("10.0.0.0/23", "2001:db8::/120", "x/24"):
+        with pytest.raises(ValueError, match=r"line 2") as e:
+            load_threatdefence(f"1.2.3.4\n{bad}\n")
+        assert bad not in str(e.value)
+
+
 def test_label_precedence():
     from analysis.enrich import label_ip
     gn = {"1.2.3.4": {"classification": "benign", "riot": False}}

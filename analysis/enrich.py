@@ -52,7 +52,23 @@ def lookup_ips(text: str, exclude=frozenset()) -> list[str]:
 
 
 def load_threatdefence(text: str) -> set[str]:
-    return {s for line in text.splitlines() if (s := line.strip()) and not s.startswith("#")}
+    """Feed entries as a set of IP strings. An IPv4 range of /24 or narrower is unpacked into its addresses."""
+    out = set()
+    for n, line in enumerate(text.splitlines(), 1):
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        if "/" not in s:
+            out.add(s)
+            continue
+        try:
+            net = ipaddress.IPv4Network(s, strict=False)
+        except ValueError:
+            net = None
+        if net is None or net.prefixlen < 24:
+            raise ValueError(f"threatdefence line {n}: not an IPv4 range of /24 or narrower")
+        out.update(map(str, net))
+    return out
 
 
 def parse_cymru(text: str) -> dict[str, dict]:
