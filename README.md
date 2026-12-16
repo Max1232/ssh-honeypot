@@ -4,7 +4,7 @@ A Cowrie SSH honeypot on AWS, built to be deployed, locked down and torn down fr
 
 ## Why
 
-A server with password logins turned off still gets attacked within minutes of going online, but it only sees the failed logins. It never learns what the attacker wanted to do next. A honeypot accepts the login and records what comes after: the commands, the downloads and the timing of every keystroke.
+A honeypot is a decoy server. It lets attackers log in, then records everything they do next: the commands they run, the files they download and the timing of every keystroke.
 
 Most honeypot projects stop at a table of the top usernames and passwords. That shows the volume of attacks, but not who is behind them. This project goes further and asks the questions a security analyst needs answered:
 
