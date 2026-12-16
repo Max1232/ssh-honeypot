@@ -1,8 +1,10 @@
 """The three validation sessions classify as their known actors (docs/validation.md).
 
-Run as the exit test, in one shell line, after the export:
+Run as the exit test, in the safe-read container (it reads data/events/), in one shell line, after the export:
 
-    HONEYPOT_DATA=1 MY_IP=<ip>[,<ip>...] .venv/bin/pytest -m data -v tests/test_validation.py
+    MY_IP=<ip>[,<ip>...] scripts/analysis_run.sh env HONEYPOT_DATA=1 python -m pytest -p no:cacheprovider -m data -v tests/test_validation.py
+
+On the host a -m data run exits 1 before any test runs (tests/conftest.py). See docs/validation.md section 4.
 
 Without HONEYPOT_DATA=1 it skips. With it, a missing MY_IP or data/events/ fails: the exit test must run.
 """
@@ -27,6 +29,8 @@ pytestmark = [
 
 
 def test_validation_sessions_classified():
+    # Second lock after tests/conftest.py (which --noconftest would skip): never read data/ outside the container.
+    assert os.environ.get("HP_SAFE_READ") == "1", "run it in the safe-read container (docs/validation.md section 4)"
     assert MY_IPS, "set MY_IP to the operator's IP(s), comma-separated"
     assert EVENTS.is_dir(), f"no {EVENTS}: run python -m analysis.export first"
     from analysis import actors, ttylog  # actors is written separately; import here so collection never fails

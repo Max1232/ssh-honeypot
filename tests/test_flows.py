@@ -1,11 +1,4 @@
-"""Spec for analysis/flows.py. Each test imports the module itself,
-so a missing module fails these tests without stopping the rest of the suite."""
-import importlib.util
-
-import pytest
-
-pytestmark = pytest.mark.xfail(
-    importlib.util.find_spec("analysis.flows") is None, reason="analysis/flows.py is not written yet", raises=ImportError, strict=True)
+"""Spec for analysis/flows.py."""
 
 HEADER = "version account-id interface-id srcaddr dstaddr srcport dstport protocol packets bytes start end action log-status"
 ACCOUNT = "123456789012"

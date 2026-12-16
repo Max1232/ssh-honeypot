@@ -82,8 +82,24 @@ single TTY log, so an agent that opens a new connection per command produces sev
 
 ```bash
 .venv/bin/python -m analysis.export
-HONEYPOT_DATA=1 MY_IP="$MY_IP" .venv/bin/pytest -m data -v tests/test_validation.py
+MY_IP="$MY_IP" scripts/analysis_run.sh env HONEYPOT_DATA=1 python -m pytest -p no:cacheprovider -m data -v tests/test_validation.py
 ```
+
+The exit test reads `data/events/` and `data/tty/`, so it runs in the safe-read container (`docs/RUNBOOK.md`
+"Safe-read container"), never on the host: a `-m data` run without the image's `HP_SAFE_READ=1` exits 1
+before any test runs. Rebuild the image first if `docker/analysis.Dockerfile` changed.
+
+The only pass is exactly these four lines on the terminal, in this order, and nothing else:
+
+```
+validation passed: 1
+validation failed: 0
+validation skipped: 0
+exit: 0
+```
+
+Any other count, an extra line or a repeated line means hold. pytest's own output (test names, assertions,
+tracebacks) goes only to `data/derived.log`; do not open it, since it can hold attacker bytes.
 
 The exit test runs only with `HONEYPOT_DATA=1`; without it, it skips. With it, `MY_IP` and `data/events/`
 are required, and a missing one fails the test instead of skipping it. A `-m data` run that skips any test

@@ -3,6 +3,7 @@
 # Run a command in the safe-read container: the only way code may read data/events/ or data/tty/.
 #
 # Usage: scripts/analysis_run.sh python -m analysis.report ips
+#        scripts/analysis_run.sh env HONEYPOT_DATA=1 python -m pytest -p no:cacheprovider -m data -v tests/test_validation.py
 #
 # Environment:
 #   HP_DATA         optional, the data directory (default: data/ in this repo); must hold events/
@@ -10,7 +11,8 @@
 #   MY_IP           passed into the container by name, for the report's scrub
 #   AWS_ACCOUNT_ID  passed into the container by name, for the report's scrub
 #
-# The container has no network, a read-only root, analysis/ and data/ read-only, and one writable
+# The container has no network, a read-only root, analysis/ and data/ read-only (and, for the validation exit
+# test, pyproject.toml and three files of tests/, each read-only), and one writable
 # directory, data/derived/, emptied before each run. It runs as the caller's UID with every
 # capability dropped. Everything it prints goes to data/derived.log, outside the writable mount, so
 # the container cannot turn that file into a link. Only lines from a fixed list of count names
@@ -49,6 +51,10 @@ docker run --rm --pull never --network none --read-only --cap-drop ALL --securit
   --user "$(id -u):$(id -g)" --memory 4g --memory-swap 4g --pids-limit 128 \
   --tmpfs /tmp:rw,nosuid,nodev,noexec,size=64m \
   --mount "type=bind,src=$repo/analysis,dst=/app/analysis,readonly" \
+  --mount "type=bind,src=$repo/pyproject.toml,dst=/app/pyproject.toml,readonly" \
+  --mount "type=bind,src=$repo/tests/__init__.py,dst=/app/tests/__init__.py,readonly" \
+  --mount "type=bind,src=$repo/tests/conftest.py,dst=/app/tests/conftest.py,readonly" \
+  --mount "type=bind,src=$repo/tests/test_validation.py,dst=/app/tests/test_validation.py,readonly" \
   --mount "type=bind,src=$data,dst=/app/data,readonly" \
   --mount "type=bind,src=$data/derived,dst=/app/data/derived" \
   -e MY_IP -e AWS_ACCOUNT_ID \
@@ -56,8 +62,9 @@ docker run --rm --pull never --network none --read-only --cap-drop ALL --securit
 rc=$?
 exec 3>&-
 
-names='lookup ips|skipped ips|unreadable files|sessions|scan sources|report lines'
-names+='|net|ro_events|ro_tty|ro_cache|ro_root|ro_code|rw_derived|uid|caps|nnp'
+names='lookup ips|skipped ips|unreadable files|sessions|scan sources|report lines|map unplaced'
+names+='|validation passed|validation failed|validation skipped'
+names+='|net|ro_events|ro_tty|ro_cache|ro_root|ro_code|ro_tests|ro_config|rw_derived|uid|caps|nnp'
 LC_ALL=C grep -aE "^($names): [0-9]+$" "$log" || true
 echo "exit: $rc"
 case $rc in

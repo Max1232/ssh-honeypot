@@ -6,7 +6,8 @@ import pandas as pd
 import pytest
 
 from analysis.load import MARKERS, load_events
-from analysis.report import _TECH, MARKER_LOGINS, _actor_label, baseline, build_report, honeypot_ips, marker_ips, safe, scrub, tty_path
+from analysis.report import (_TECH, GEO_CAPTION, MAP_CAPTION, MARKER_LOGINS, SCAN_NOTE, _actor_label, _weekly, baseline,
+                             build_report, honeypot_ips, marker_ips, safe, scrub, tty_path, week_label)
 
 FIXTURE = Path(__file__).parent / "fixtures/cowrie_events.jsonl"
 T = pd.Timestamp("2026-12-05T10:00:00Z")
@@ -41,7 +42,12 @@ def _scans():
                           "packets": 4, "rejected": 2}])
 
 
+NO_SCANS = pd.DataFrame({"ip": pd.Series(dtype=str), "time": pd.Series(dtype="datetime64[us, UTC]")})
+WINDOW = {"run_start": T, "data_end": T, "scan_seen": NO_SCANS}  # the new required arguments
+
+
 def _report(sessions=None, ips=None, campaigns=None, **kw):
+    kw = {**WINDOW, **kw}
     return build_report(**kw,
         baseline={"seconds_to_first_login_attempt": 30.0, "attempts_24h": 3, "distinct_ips_24h": 1},
         ips=_ips() if ips is None else ips, scans=_scans(),
@@ -156,7 +162,7 @@ def test_numeric_and_time_fields_fail_closed():
                                "packets": 1, "rejected": 0}])
     with pytest.raises(ValueError):
         build_report(baseline={}, ips=_ips(), scans=bad_scans, sessions=_sessions([{}]),
-                     campaigns=_campaigns(), td_sha="x")
+                     campaigns=_campaigns(), td_sha="x", **WINDOW)
 
 
 def test_unknown_actor_labels_escaped():
@@ -354,3 +360,110 @@ def test_actor_label_helper():
     assert _actor_label(row(tty_duplicate=True), burst) == ("unknown", "low", True)
     assert _actor_label(row(), burst)[0] == "automated"  # wild: the adapted rules
     assert _actor_label(row(is_validation=True), burst)[0] == "script"  # validation: the spec classifier
+
+
+# --- Cut-off line, countries section, map and weekly grids (all synthetic) ---
+
+def _ts(day, hour=12):
+    return pd.Timestamp(f"{day}T{hour:02d}:00:00Z")
+
+
+def _seen(*rows):
+    """rows: (ip, day) -> the seen frame _weekly takes."""
+    return pd.DataFrame({"ip": [ip for ip, _ in rows], "time": [_ts(d) for _, d in rows]})
+
+
+def _grid(seen, country, start="2026-12-07", end="2026-12-21"):
+    """Default: weeks of 12-07 and 12-14 covered fully; the data end opens a third, part week (12-21)."""
+    return _weekly(seen, country, _ts(start, 0), _ts(end, 0))
+
+
+def test_cut_off_line_is_line_3():
+    lines = _report(data_end=pd.Timestamp("2026-12-15T14:19:00Z")).splitlines()
+    assert lines[2] == "Data to 2026-12-15 UTC. The honeypot is still collecting; this report is updated weekly."
+
+
+def test_week_label_crosses_the_year_by_monday():
+    for day in pd.date_range("2026-12-28", "2027-01-03 23:00", freq="7h", tz="UTC"):
+        assert week_label(day) == "w/c 2026-12-28"
+    assert week_label(_ts("2027-01-04", 0)) == "w/c 2027-01-04"
+    assert week_label(pd.Timestamp("2026-12-27T23:59:59Z")) == "w/c 2026-12-21"
+
+
+def test_one_ip_light_shade_zero_dot():
+    big = {f"10.0.0.{j}": "DE" for j in range(8)}  # the max is 8, so 1 IP is under a quarter of it
+    grid = _grid(_seen(("198.51.100.1", "2026-12-08"), *[(ip, "2026-12-09") for ip in big]),
+                 {"198.51.100.1": "NL", **big})
+    assert grid[2] == "| DE | 8 █ | · | · |"
+    grid = [grid[0], grid[1], grid[3]]
+    assert grid[0] == "| country | w/c 2026-12-07 | w/c 2026-12-14 | w/c 2026-12-21\\* |"
+    assert grid[1] == "|---|---:|---:|---:|"
+    assert grid[2] == "| NL | 1 ░ | · | · |"
+
+
+def test_part_weeks_starred_full_weeks_not():
+    grid = _grid(_seen(("198.51.100.1", "2026-12-08")), {"198.51.100.1": "NL"}, start="2026-12-04", end="2026-12-15")
+    assert grid[0] == "| country | w/c 2026-11-30\\* | w/c 2026-12-07 | w/c 2026-12-14\\* |"
+
+
+def test_ip_in_two_weeks_counts_in_both():
+    grid = _grid(_seen(("198.51.100.1", "2026-12-08"), ("198.51.100.1", "2026-12-09"), ("198.51.100.1", "2026-12-15")),
+                 {"198.51.100.1": "NL"})
+    assert grid[2] == "| NL | 1 █ | 1 █ | · |"
+
+
+def test_shades_by_quarter_other_capped_and_unknown_never_ranked():
+    country, rows = {}, []
+    for i, code in enumerate("AB AC AD AE AF AG AH AI AJ AK AL AM".split()):  # 12 countries, AB largest (8 IPs)
+        for j in range(8 - min(i, 6)):
+            ip = f"10.{i}.0.{j}"
+            country[ip] = code
+            rows.append((ip, "2026-12-08"))
+    for j in range(20):  # the largest group has no country
+        country[f"10.99.0.{j}"] = ""
+        rows.append((f"10.99.0.{j}", "2026-12-08"))
+    grid = _grid(_seen(*rows), country)
+    labels = [line.split(" | ")[0][2:] for line in grid[2:]]
+    assert labels == "AB AC AD AE AF AG AH AI AJ AK".split() + ["other", "unknown"]
+    cells = {lab: line.split(" | ")[1] for lab, line in zip(labels, grid[2:])}
+    # max over every row but other is unknown's 20: 8/20 -> ▒, 2/20 -> ░; other (AL, AM: 4 IPs) shaded on that max
+    assert cells["unknown"] == "20 █" and cells["AB"] == "8 ▒" and cells["AK"] == "2 ░" and cells["other"] == "4 ░"
+
+
+def test_other_above_max_is_capped():
+    country = {f"10.0.0.{j}": f"A{chr(65 + j)}" for j in range(11)}  # 11 countries, 1 IP each
+    country.update({f"10.1.0.{j}": "ZY" for j in range(5)})  # ZY ranks first with 5
+    country.update({f"10.2.0.{j}": f"B{chr(65 + j)}" for j in range(9)})  # pushes many into other
+    grid = _grid(_seen(*[(ip, "2026-12-08") for ip in country]), country)
+    row = {line.split(" | ")[0][2:]: line.split(" | ")[1] for line in grid[2:]}
+    assert row["ZY"] == "5 █" and row["other"].endswith("█") and int(row["other"].split()[0]) > 5
+
+
+def test_countries_section_map_captions_and_grids():
+    sessions = _sessions([
+        {"src_ip": "198.51.100.1", "start": _ts("2026-12-08")},
+        {"src_ip": "192.0.2.9", "start": _ts("2026-12-08"), "is_validation": True, "validation_label": "script"},
+    ])
+    ips = pd.concat([_ips(), pd.DataFrame([{**_ips().iloc[0].to_dict(), "ip": "198.51.100.2", "country": "EU"}])],
+                    ignore_index=True)
+    scan_seen = _seen(("198.51.100.1", "2026-12-09"), ("198.51.100.2", "2026-12-15"))
+    out = _report(sessions=sessions, ips=ips, scan_seen=scan_seen, run_start=_ts("2026-12-07", 0),
+                  data_end=_ts("2026-12-21", 0))
+    sec = out.split("## Countries", 1)[1].split("\n## ", 1)[0]
+    assert "all sources (SSH + scans)" in sec
+    assert "![World map: IPs per country, all sources](countries.svg)" in sec
+    assert MAP_CAPTION in sec and GEO_CAPTION in sec and SCAN_NOTE in sec
+    assert "Codes not on the map, with IPs: EU 1." in sec
+    ssh, scan = sec.split("IPs that opened an SSH session, per week", 1)[1].split("Scan-only sources, per week", 1)
+    assert "| NL | 1 █ | · | · |" in ssh and "| unknown | · | · | · |" in ssh  # the validation IP never counts
+    assert "| EU | · | 1 █ | · |" in scan and "| NL |" not in scan  # 198.51.100.1 also opened a session
+
+
+def test_map_caption_composed_from_the_approved_text():
+    assert MAP_CAPTION == (
+        "**Geolocation shows hosting location, not the attacker.** The country for each IP is where its address block "
+        "is registered, according to Team Cymru. That is often the hosting company's country, not the country of the "
+        "person using the server. That person may work through rented servers, VPNs or proxies anywhere. \"Unknown\" "
+        "means the IP has no registry country. Each IP is counted once for the whole run, whether it scanned, opened "
+        "an SSH session or both. Grey means no IPs.")
+    assert GEO_CAPTION.startswith(MAP_CAPTION.split(' "Unknown"')[0]) and "Weeks marked with a star (*)" in GEO_CAPTION

@@ -1,12 +1,5 @@
 """Spec for analysis/actors.py. Synthetic TTY chunks, no fixtures needed."""
-import importlib.util
-
-import pytest
-
 from analysis.ttylog import Chunk
-
-pytestmark = pytest.mark.xfail(
-    importlib.util.find_spec("analysis.actors") is None, reason="analysis/actors.py is not written yet", raises=ImportError, strict=True)
 
 
 def typed(cmds, start=0.0, key_gap=0.25, think=3.0):

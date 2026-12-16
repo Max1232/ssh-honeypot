@@ -34,19 +34,24 @@ def _rfc1918(ip: str) -> bool:
     return any(addr in net for net in RFC1918)
 
 
-def inbound_scans(flows: pd.DataFrame, private_ip: str, my_ip: str | None) -> pd.DataFrame:
-    """Every public source that sent to the honeypot, all ports (22 too): ports, first/last seen, packets, rejects.
-
-    my_ip: the operator's IP(s), comma-separated, left out.
-    Ports are per number, not per protocol: an ICMP record counts as port 0.
-    """
+def inbound_records(flows: pd.DataFrame, private_ip: str, my_ip: str | None) -> pd.DataFrame:
+    """The flow records inbound_scans counts: from public sources to the honeypot, replies and own IPs left out."""
     f = flows[(flows["dstaddr"] == private_ip) & ~flows["srcaddr"].isin(own_ips(my_ip))]
     # Replies to the instance's own tcp/443 calls (its only egress rule): from :443 to a Linux ephemeral port
     # (32768+), ACCEPT, or REJECT once the security group stops tracking the connection. Inbound allows only tcp,
     # so a non-tcp ACCEPT (an ICMP reply) is a reply too. Cost: a scanner sending from :443 to 32768+ is lost.
     f = f[~(((f["srcport"] == 443) & (f["dstport"] >= 32768)) | ((f["action"] == "ACCEPT") & (f["protocol"] != 6)))]
     private = {ip for ip in f["srcaddr"].unique() if _rfc1918(ip)}
-    f = f[~f["srcaddr"].isin(private)]
+    return f[~f["srcaddr"].isin(private)]
+
+
+def inbound_scans(flows: pd.DataFrame, private_ip: str, my_ip: str | None) -> pd.DataFrame:
+    """Every public source that sent to the honeypot, all ports (22 too): ports, first/last seen, packets, rejects.
+
+    my_ip: the operator's IP(s), comma-separated, left out.
+    Ports are per number, not per protocol: an ICMP record counts as port 0.
+    """
+    f = inbound_records(flows, private_ip, my_ip)
     if f.empty:
         return pd.DataFrame(columns=SCAN_COLUMNS).astype(
             {"first_seen": "datetime64[us, UTC]", "last_seen": "datetime64[us, UTC]", "packets": int, "rejected": int})

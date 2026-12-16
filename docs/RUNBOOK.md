@@ -187,7 +187,7 @@ The archive goes outside the repo, so it can never be committed. No `ok`: the ar
 `data/events/` and `data/tty/` hold bytes the attackers chose. Code that reads them runs only in the analysis container, never on the host:
 
 ```bash
-docker buildx build -f docker/analysis.Dockerfile -t hp-analysis --load .   # once, and after requirements.txt changes
+docker buildx build -f docker/analysis.Dockerfile -t hp-analysis --load .   # once, and after requirements.txt or the Dockerfile changes
 scripts/analysis_run.sh python -m analysis.report ips                      # example run
 ```
 
@@ -195,10 +195,11 @@ What `scripts/analysis_run.sh` enforces:
 
 - `--network none`: no network inside, so nothing read from `data/` can leave.
 - `--read-only` and read-only mounts of `analysis/` and `data/`: the run cannot change the code, the export or the caches.
+- Four more single files, each read-only, for the validation exit test (`docs/validation.md` §4): `pyproject.toml` (pytest's settings), `tests/__init__.py`, `tests/conftest.py` and `tests/test_validation.py`. The image has pytest, pinned to the version in `requirements-dev.txt`, and sets `HP_SAFE_READ=1`; a `-m data` run without it, so on the host, exits 1 before any test runs.
 - One writable directory, `data/derived/`, emptied before every run, so no old output looks like the new one.
 - `--user` set to your own UID, `--cap-drop ALL`, `--security-opt no-new-privileges`: not root, and no way to become root.
 - `--memory 4g --memory-swap 4g --pids-limit 128` and a timeout (`HP_TIMEOUT`, default 1800 s).
-- The terminal shows only count lines (`sessions: 2111`) and the exit code. Everything else goes to `data/derived.log`, which the container cannot write.
+- The terminal shows only count lines from a fixed list of names (`sessions: 2111`, `map unplaced: 14`, `validation passed: 1`) and the exit code. Everything else goes to `data/derived.log`, which the container cannot write.
 
 Check that the lock-down holds (fake data only; builds the image):
 
@@ -223,11 +224,11 @@ scripts/analysis_run.sh python -m analysis.report build
 
 Run all three from the repo root. Stage 2 always uses `./data` and ignores `HP_DATA`. Stage 2 checks every line of `data/derived/lookup-ips.txt` before any network call: one bad line aborts the run, and the message names only line numbers. It drops the operator's and the honeypot's IPs again, and refuses to read the file through a link. A `GREYNOISE_API_KEY` in the environment is sent as the `key` header; it is never printed or cached. On a 401, a 429 or any other error from GreyNoise it stops, prints `greynoise stopped: <code>`, and the rest stay `unchecked`.
 
-Stage 3 writes `data/derived/REPORT.md`. Run the checks below on it, then copy it with `install -m 644 data/derived/REPORT.md report/REPORT.md` only if `test -f data/derived/REPORT.md -a ! -L data/derived/REPORT.md` passes.
+Stage 3 writes `data/derived/REPORT.md` and the world map `data/derived/countries.svg` (both through the scrub), and prints `map unplaced: N`, the IPs whose country code has no shape on the map (they are listed under the map in the report). Run the checks below on them, then copy each with `install -m 644 data/derived/<file> report/<file>` only if `test -f data/derived/<file> -a ! -L data/derived/<file>` passes for that file.
 
 `MY_IP` is required by every stage and `AWS_ACCOUNT_ID` by stage 3. The report removes the operator's IPs, every recorded honeypot IP and the account ID from `report/REPORT.md`, raw, defanged, dashed (`ec2-a-b-c-d`, `ip-a-b-c-d`) or zero-padded.
 
-Before publishing the report, search it for the octets of every honeypot and operator IP by hand, for example `grep -nE '203.{0,4}0.{0,4}113.{0,4}7' report/REPORT.md` for `203.0.113.7`. Forms an attacker typed that the scrub does not catch, such as a backslash-escaped `203\.0\.113\.7` or the address as one decimal integer, must be removed by hand.
+Before publishing the report, search it for the octets of every honeypot and operator IP by hand, for example `grep -nE '203.{0,4}0.{0,4}113.{0,4}7' report/REPORT.md` for `203.0.113.7`. For the map, search only its text: `grep -o '<title>[^<]*' report/countries.svg | grep -E '203.{0,4}0.{0,4}113.{0,4}7'`. Its coordinates are one-decimal numbers, which match the loose octet pattern by chance; they come from the vendored boundary file, never from the data. Forms an attacker typed that the scrub does not catch, such as a backslash-escaped `203\.0\.113\.7` or the address as one decimal integer, must be removed by hand.
 
 ## SSH host keys
 

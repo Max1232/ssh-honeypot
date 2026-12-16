@@ -3,14 +3,10 @@
 The interface leaves enrich()'s extra arguments open; these tests fix them as
 enrich(sessions, scans, td, gn, asn) with td from load_threatdefence, gn from greynoise_lookup
 and asn from parse_cymru. Change the tests if the signature changes."""
-import importlib.util
 import json
 
 import pandas as pd
 import pytest
-
-pytestmark = pytest.mark.xfail(
-    importlib.util.find_spec("analysis.enrich") is None, reason="analysis/enrich.py is not written yet", raises=ImportError, strict=True)
 
 CYMRU = """Bulk mode; whois.cymru.com [2026-12-05 10:00:00 +0000]
 15169   | 8.8.8.8          | 8.8.8.0/24          | US | arin     | 2023-12-28 | GOOGLE, US

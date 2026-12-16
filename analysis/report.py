@@ -2,7 +2,7 @@
 
   scripts/analysis_run.sh python -m analysis.report ips     container: data/derived/lookup-ips.txt
   python -m analysis.enrich lookup                          host, network: data/cache/greynoise.json, cymru.txt
-  scripts/analysis_run.sh python -m analysis.report build   container: data/derived/REPORT.md
+  scripts/analysis_run.sh python -m analysis.report build   container: data/derived/REPORT.md, countries.svg
 
 MY_IP=<ip>[,<ip>...] is needed by every stage, AWS_ACCOUNT_ID=<id> by build. The honeypot's IPs come from data/meta.json.
 
@@ -17,6 +17,8 @@ import unicodedata
 from collections import Counter
 
 import pandas as pd
+
+from analysis import worldmap
 
 STACKMONSTERS = {"seconds_to_first_login_attempt": "74 s", "attempts_24h": "over 9,000", "distinct_ips_24h": "127"}
 LOGIN_EVENTS = ("cowrie.login.failed", "cowrie.login.success")
@@ -56,6 +58,22 @@ LIMITS = [
     "echo -e). It means only that the session sent a shell command, so its count is not evidence of what attackers "
     "did with the shell.",
 ]
+
+# Captions approved by the operator (map and weekly tables, 2026-12-15); the map caption is the geolocation
+# caption without its week sentences, plus the map sentence.
+_GEO_HEAD = (
+    "**Geolocation shows hosting location, not the attacker.** The country for each IP is where its address block is "
+    "registered, according to Team Cymru. That is often the hosting company's country, not the country of the person "
+    "using the server. That person may work through rented servers, VPNs or proxies anywhere.")
+_UNKNOWN = '"Unknown" means the IP has no registry country.'
+GEO_CAPTION = (f"{_GEO_HEAD} Weeks marked with a star (*) are part weeks: the honeypot ran for only some of those days, "
+               f"so their counts are lower. An IP seen in two weeks is counted in both. {_UNKNOWN}")
+MAP_CAPTION = (f"{_GEO_HEAD} {_UNKNOWN} Each IP is counted once for the whole run, whether it scanned, opened an SSH "
+               "session or both. Grey means no IPs.")
+SCAN_NOTE = "These sources only probed ports and never logged in, so a few addresses may be forged."
+SHADES = "░▒▓█"
+SHADE_LEGEND = ("Shade by quarter of the largest cell, other left out: ░ up to 1/4, ▒ up to 1/2, ▓ up to 3/4, █ above; "
+                "· none. Other is capped at █.")
 
 _MD = re.compile(r"([\\`*_{}\[\]()#+!|~])")
 _INVISIBLE = {"Cc", "Cf", "Zl", "Zp"}  # controls, format chars (RTL override, zero-width), line/para separators
@@ -150,8 +168,9 @@ def baseline(events: pd.DataFrame, launch_time: str, my_ips: set[str] = frozense
     }
 
 
-def _table(header: list[str], rows: list[list]) -> list[str]:
-    out = ["| " + " | ".join(header) + " |", "|" + "---|" * len(header)]
+def _table(header: list[str], rows: list[list], right: bool = False) -> list[str]:
+    """right: every column after the first is right-aligned."""
+    out = ["| " + " | ".join(header) + " |", "|" + ("---|" + "---:|" * (len(header) - 1) if right else "---|" * len(header))]
     return out + ["| " + " | ".join(str(c) for c in row) + " |" for row in rows]
 
 
@@ -210,17 +229,70 @@ def _list(values) -> str:
     return "; ".join(safe(v) for v in (values if isinstance(values, (list, tuple)) else []))
 
 
+def _utc(t) -> pd.Timestamp:
+    t = pd.Timestamp(t)
+    return t.tz_localize("UTC") if t.tzinfo is None else t.tz_convert("UTC")
+
+
+def _monday(t) -> pd.Timestamp:
+    t = _utc(t).normalize()
+    return t - pd.Timedelta(days=t.weekday())
+
+
+def week_label(t) -> str:
+    """The UTC week of t, named by its Monday: no ISO week number, so no year-boundary mislabel."""
+    return _monday(t).strftime("w/c %Y-%m-%d")
+
+
+def _weekly(seen: pd.DataFrame, country: dict, run_start, data_end) -> list[str]:
+    """IPs per country per UTC week. seen: one row per sighting (ip, time); each IP counts once a week.
+
+    Rows: the top 10 countries by distinct IPs, then other, then unknown (no registry country, never ranked).
+    A week is starred when the run did not cover all of it (run_start to data_end).
+    """
+    run_start, data_end = _utc(run_start), _utc(data_end)
+    times = pd.to_datetime(seen["time"], utc=True)
+    first = min([run_start] + ([times.min()] if len(seen) else []))
+    last = max([data_end] + ([times.max()] if len(seen) else []))
+    weeks = list(pd.date_range(_monday(first), _monday(last), freq="7D"))
+    weeks_of = times.dt.normalize() - pd.to_timedelta(times.dt.day_of_week, unit="D")  # vectorised _monday
+    pairs = pd.DataFrame({"ip": seen["ip"].values, "week": weeks_of.array}).drop_duplicates()
+    pairs["country"] = [c if isinstance(c := country.get(ip), str) else "" for ip in pairs["ip"]]
+    per_ip = pairs.drop_duplicates("ip")
+    ranked = per_ip[per_ip["country"] != ""]["country"].value_counts()
+    top = sorted(ranked.index, key=lambda c: (-ranked[c], c))[:10]
+    pairs["row"] = [c if c in top else ("unknown" if c == "" else "other") for c in pairs["country"]]
+    counts = pairs.groupby(["row", "week"]).size()
+    names = top + ["other", "unknown"]
+    peak = max([int(counts.get((n, w), 0)) for n in names if n != "other" for w in weeks] + [0])
+
+    def cell(name, n):
+        if not n:
+            return "·"
+        level = 4 if name == "other" and (not peak or n > peak) else -(-4 * n // peak)
+        return f"{n} {SHADES[min(level, 4) - 1]}"
+
+    header = ["country"] + [week_label(w) + ("\\*" if w < run_start or w + pd.Timedelta(days=7) > data_end else "")
+                            for w in weeks]
+    rows = [[safe(n)] + [cell(n, int(counts.get((n, w), 0))) for w in weeks] for n in names]
+    return _table(header, rows, right=True)
+
+
 def build_report(*, baseline: dict, ips: pd.DataFrame, scans: pd.DataFrame, sessions: pd.DataFrame,
-                 campaigns: pd.DataFrame, td_sha: str, foreign_marker_ips: int = 0) -> str:
+                 campaigns: pd.DataFrame, td_sha: str, run_start, data_end, scan_seen: pd.DataFrame,
+                 foreign_marker_ips: int = 0) -> str:
     """The report as Markdown. sessions carries actor_label/actor_confidence, and techniques for real sessions.
 
+    run_start: the stack's launch; data_end: the newest event. scan_seen: one row per inbound flow record
+    (ip, time), for the scan-only weekly grid.
     foreign_marker_ips: how many marker IPs (marker_ips()) are not the operator's, for the Limits section.
     """
     real = sessions[~sessions["is_validation"].astype(bool)]
     # The latest session per marker only, as tests/test_validation.py grades it.
     val = sessions[sessions["is_validation"].astype(bool)].sort_values("start", kind="stable")
     val = val.drop_duplicates("validation_label", keep="last")
-    md = ["# SSH honeypot report", ""]
+    md = ["# SSH honeypot report", "",
+          f"Data to {_utc(data_end):%Y-%m-%d} UTC. The honeypot is still collecting; this report is updated weekly.", ""]
 
     md += ["## Baseline vs StackMonsters", ""]
     md += _table(["metric", "this honeypot", "StackMonsters"],
@@ -232,9 +304,26 @@ def build_report(*, baseline: dict, ips: pd.DataFrame, scans: pd.DataFrame, sess
     md += _table(["label", "IPs"], [[safe(k), v] for k, v in ips["label"].value_counts().items()]) + [""]
     asns = ips.groupby(["asn", "as_name"]).size().sort_values(ascending=False).head(10)
     md += _table(["ASN", "AS name", "IPs"], [[safe(a), safe(n), c] for (a, n), c in asns.items()]) + [""]
-    md += _table(["country", "IPs"], [[safe(k), v] for k, v in ips["country"].value_counts().head(10).items()]) + [""]
     td = int((ips["label"] == "ai_agent_infra").sum())
     md += [f"ThreatDefence matches: {td} (feed commit {safe(td_sha)})", ""]
+
+    md += ["## Countries", "", "Top 10 countries, all sources (SSH + scans):", ""]
+    by_country = ips["country"].fillna("").value_counts()
+    md += _table(["country", "IPs"], [[safe(k) if k else "unknown", v] for k, v in by_country.head(10).items()]) + [""]
+    md += ["![World map: IPs per country, all sources](countries.svg)", "", MAP_CAPTION, "",
+           "Boundaries: Natural Earth, 1:110m countries, v5.1.2 (public domain).", ""]
+    _, unplaced = worldmap.split(by_country.to_dict())
+    if unplaced:
+        listed = sorted(unplaced.items(), key=lambda kv: (-kv[1], kv[0]))
+        md += ["Codes not on the map, with IPs: " + ", ".join(f"{safe(c) if c else 'unknown'} {n}" for c, n in listed)
+               + ".", ""]
+    country = dict(zip(ips["ip"], ips["country"]))
+    ssh_ips = set(real["src_ip"])
+    md += [GEO_CAPTION, "", "IPs that opened an SSH session, per week:", ""]
+    md += _weekly(real.rename(columns={"src_ip": "ip", "start": "time"})[["ip", "time"]], country, run_start, data_end)
+    md += ["", SHADE_LEGEND, "", "Scan-only sources, per week:", ""]
+    md += _weekly(scan_seen[~scan_seen["ip"].isin(ssh_ips)], country, run_start, data_end)
+    md += ["", SHADE_LEGEND, "", SCAN_NOTE, ""]
 
     md += ["## Port scans", ""]
     ports = Counter(int(p) for ps in scans["ports"] for p in ps)  # int(): a stray string fails closed
@@ -364,9 +453,12 @@ def _tables(my_ip: str):  # pragma: no cover - glue over data/, run in the conta
     flow.loc[flow["dstaddr"].isin(private_ips), "dstaddr"] = private_ips[0]
     scans = flows.inbound_scans(flow, private_ips[0], None)
     scans = scans[~scans["srcaddr"].isin(excluded)]
+    seen = flows.inbound_records(flow, private_ips[0], None)
+    seen = seen[~seen["srcaddr"].isin(excluded)]
+    scan_seen = pd.DataFrame({"ip": seen["srcaddr"].values, "time": pd.to_datetime(seen["start"].values, unit="s", utc=True)})
     ranked = grouped["src_ip"].value_counts().index.tolist()  # most active SSH sources first
     ips = ranked + sorted(set(scans["srcaddr"]) - set(ranked))
-    return dict(meta=meta, events=events, sessions=sessions, grouped=grouped, camps=camps, scans=scans,
+    return dict(meta=meta, events=events, sessions=sessions, grouped=grouped, camps=camps, scans=scans, scan_seen=scan_seen,
                 ips=ips, mine=mine, markers=markers, excluded=excluded, unreadable=unreadable)
 
 
@@ -428,13 +520,18 @@ def main(argv=None) -> int:  # pragma: no cover - glue over the data/ directory,
             baseline=baseline(t["events"], t["meta"]["launch_time"], mine), ips=table, scans=t["scans"],
             sessions=pd.concat([t["grouped"], sessions[sessions["is_validation"] & sessions["src_ip"].isin(mine)]],
                                ignore_index=True),
-            campaigns=t["camps"], td_sha=td_sha, foreign_marker_ips=len(t["markers"] - mine))
+            campaigns=t["camps"], td_sha=td_sha, foreign_marker_ips=len(t["markers"] - mine),
+            run_start=t["meta"]["launch_time"], data_end=t["events"]["timestamp"].max(), scan_seen=t["scan_seen"])
         checked = sum(v["classification"] != "unchecked" for v in gn.values())
         report = report.rstrip("\n") + (f"\n- GreyNoise checked {checked} of {len(ips)} IPs (the most active SSH "
                                          "sources); the rest are labelled unchecked.\n")
-        report = scrub(report, ",".join(sorted(t["excluded"] | honeypot_ips(t["meta"]))), account)
+        redact = ",".join(sorted(t["excluded"] | honeypot_ips(t["meta"])))
+        report = scrub(report, redact, account)
         _write_derived("REPORT.md", report)
         print(f"report lines: {report.count(chr(10))}")
+        counts = table["country"].fillna("").value_counts().to_dict()
+        _write_derived("countries.svg", scrub(worldmap.render(counts), redact, account))
+        print(f"map unplaced: {sum(worldmap.split(counts)[1].values())}")
         return 0
     except (OSError, ValueError, KeyError) as e:
         # The type only: a message could carry a path or attacker text. Details stay in data/derived.log.
