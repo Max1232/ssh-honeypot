@@ -103,7 +103,8 @@ def safe(value) -> str:
     text = re.sub(r"(?i)(javascript|vbscript|data):", r"\1[:]", text)
     # Every dot is defanged, file names too (x.sh -> x[.]sh): a little harder to read, never a live host.
     text = text.replace(".", "[.]")
-    return _MD.sub(r"\\\1", html.escape(text, quote=False))
+    # GitHub renders $...$ as TeX math even when escaped (\$, &#36;); a $ inside its own span stays text.
+    return _MD.sub(r"\\\1", html.escape(text, quote=False)).replace("$", "<span>$</span>")
 
 
 def own_ips(my_ip: str | None) -> set[str]:

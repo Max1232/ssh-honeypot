@@ -6,7 +6,8 @@ import pandas as pd
 import pytest
 
 from analysis.load import MARKERS, load_events
-from analysis.report import (_TECH, GEO_CAPTION, MAP_CAPTION, MARKER_LOGINS, SCAN_NOTE, _actor_label, _weekly, baseline,
+from analysis.report import (_TECH, GEO_CAPTION, MAP_CAPTION, MARKER_LOGINS, SCAN_NOTE, MAX_FIELD, _actor_label, _weekly,
+                             baseline,
                              build_report, honeypot_ips, marker_ips, safe, scrub, tty_path, week_label)
 
 FIXTURE = Path(__file__).parent / "fixtures/cowrie_events.jsonl"
@@ -302,6 +303,16 @@ def test_safe_strips_control_characters():
 def test_safe_cut_leaves_no_partial_ip():
     out = scrub(safe("A" * 190 + "203.0.113.7"), "203.0.113.7", None)
     assert out.endswith("…") and "203" not in out and "113" not in out
+
+
+def test_safe_wraps_dollar_so_github_renders_no_math():
+    # GitHub reads $...$ as TeX math; every $ sits in its own span (none left bare).
+    # Checked with GitHub's renderer (gh api markdown): \\$x\\$ and &#36;x&#36; still render as math.
+    for raw in ("$x$", "$$x+y$$", "$`x`$", "echo $((1*2+3)) $HOME", "a" * (MAX_FIELD - 1) + "$x$"):
+        out = safe(raw)
+        # the last case is cut at MAX_FIELD: one $ survives the cut, the span stays whole
+        assert out.count("<span>$</span>") == min(raw.count("$"), 1 if len(raw) > MAX_FIELD else 9)
+        assert "$" not in out.replace("<span>$</span>", "")
 
 
 def test_safe_does_not_entity_encode_quotes():
