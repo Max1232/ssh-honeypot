@@ -91,7 +91,7 @@ exits 1 (`tests/conftest.py`), so only a run that really happened can pass.
 `test_validation_sessions_classified` takes the latest session of each marker from `MY_IP` and expects
 `script`, `human` and `ai_agent`. If one is wrong, change only the `classify()` fields of `Thresholds` in `analysis/actors.py`
 (`human_ratio`, `script_gap`, `agent_gap_min`, `agent_gap_max`, `min_commands`). Leave `human_key_gap` and
-`automated_cps` alone: they are the wild rules Max approved. Re-run `tests/test_actors.py` and
+`automated_cps` alone: they set the wild rules (`analysis/actors.py`), which this run does not check. Re-run `tests/test_actors.py` and
 `tests/test_actor_edges.py`, and record the change below.
 
 ## Results

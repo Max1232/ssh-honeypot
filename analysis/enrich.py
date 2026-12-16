@@ -225,7 +225,7 @@ def read_derived(path: str) -> str:
         return fh.read()
 
 
-def main(argv=None) -> int:  # pragma: no cover - network glue, run by hand in session 8
+def main(argv=None) -> int:  # pragma: no cover - network glue, run by hand as report stage 2 (docs/RUNBOOK.md)
     import argparse
 
     from analysis.report import honeypot_ips, own_ips
