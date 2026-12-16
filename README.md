@@ -16,9 +16,10 @@ A honeypot is also a liability if it is built carelessly. An attacker who can us
 
 ## Status
 
-- **Built and tested:** the CDK stack, the Cowrie config, the S3 sync, the export, the TTY log reader, the report builder, the lock-down tests and the secret scan.
-- **Running:** the honeypot is deployed and collecting data. Preliminary counts from the first week are in [`docs/status.md`](docs/status.md).
-- **In progress:** the end of the run: the final export, the validation sessions, the teardown and the written report. The analysis modules (`analysis/flows.py`, `enrich.py`, `mitre.py`, `campaigns.py`, `actors.py`) are written and their tests pass.
+- **Built and tested:** the CDK stack, the Cowrie config, the S3 sync, the export, the TTY log reader, the analysis modules, the report builder, the lock-down tests and the secret scan.
+- **Running:** the honeypot is deployed and still collecting data. The results are in [`report/REPORT.md`](report/REPORT.md), updated weekly.
+- **Done:** the validation sessions, recorded in [`docs/validation.md`](docs/validation.md).
+- **Not started:** the end of the run (the final export and the teardown), when the operator decides to stop collecting.
 
 ## Architecture
 
@@ -105,3 +106,6 @@ python3.12 -m venv .venv
 
 - [Cowrie](https://github.com/cowrie/cowrie), BSD-3-Clause. The default user list in `docker/userdb.txt` is copied from it; see `THIRD-PARTY-NOTICES.md`.
 - [ThreatDefence agentic-attack-detections](https://github.com/ThreatDefence/agentic-attack-detections) IPv4 feed, MIT.
+- StackMonsters, ["I Put a Server Online. It Got Attacked in 74 Seconds."](https://youtu.be/z6wgq8uUwV8): the real Ubuntu server on AWS whose numbers are the report's baseline.
+- Natural Earth 1:110m countries v5.1.2, public domain, for the report's map.
+- Team Cymru (ASN and country) and the GreyNoise community API, for IP enrichment.
