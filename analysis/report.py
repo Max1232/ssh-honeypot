@@ -276,7 +276,7 @@ def build_report(*, baseline: dict, ips: pd.DataFrame, scans: pd.DataFrame, sess
                  [[safe(r.validation_label), EXPECTED.get(r.validation_label, "?"),
                    _likely(r.actor_label, r.actor_confidence)] for r in val.itertuples()]) + [""]
     if val.empty:
-        md += ["Validation sessions have not run: the thresholds are uncalibrated starting values.", ""]
+        md += ["Validation sessions have not run: the classify() thresholds are uncalibrated starting values.", ""]
     is_exec = real["actor_label"] == "exec"
     wild = Counter(_likely(r.actor_label, r.actor_confidence) for r in real[~is_exec].itertuples())
     rows = wild.most_common() + ([["exec, not labelled", int(is_exec.sum())]] if is_exec.any() else [])

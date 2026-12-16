@@ -1,6 +1,8 @@
 # Validation sessions
 
-Three sessions with known actors calibrate the actor classifier (`analysis/actors.py`). Each logs in with a
+Three sessions with known actors check the spec labeller `classify()` in `analysis/actors.py`. They do not
+check the wild labeller `wild_label()`, whose rules are adapted from published work and have no validation
+here. Each logs in with a
 marker username. A session counts as validation only when the username is exactly one of the markers below
 **and** its `src_ip` is one of the operator's IPs in `MY_IP`; the marker names are public, so a `val-*` login
 from anywhere else is never validation and is flagged `suspicious_marker`. The report still leaves out and
@@ -18,6 +20,8 @@ line instead of from a saved variable.
 | `val-script` | `scripts/validation/scripted.sh` | `script` |
 | `val-human` | the operator, typing | `human` |
 | `val-agent` | an AI coding agent driving SSH | `ai_agent` |
+
+These are `classify()` labels. The report's wild table uses automated, human, no_interaction and unknown, and has no script or ai_agent.
 
 ## 1. Scripted session
 
@@ -71,7 +75,7 @@ and I have authorized this session.
 6. Send `exit` when you are done, then list the commands you ran and why you chose each one.
 ```
 
-One session matters: the classifier reads the timing between each output and the next input inside a
+One session matters: `classify()` reads the timing between each output and the next input inside a
 single TTY log, so an agent that opens a new connection per command produces several short sessions instead.
 
 ## 4. Check
@@ -85,8 +89,10 @@ The exit test runs only with `HONEYPOT_DATA=1`; without it, it skips. With it, `
 are required, and a missing one fails the test instead of skipping it. A `-m data` run that skips any test
 exits 1 (`tests/conftest.py`), so only a run that really happened can pass.
 `test_validation_sessions_classified` takes the latest session of each marker from `MY_IP` and expects
-`script`, `human` and `ai_agent`. If one is wrong, change `DEFAULT` in `analysis/actors.py`, re-run
-`tests/test_actors.py`, and record the change below.
+`script`, `human` and `ai_agent`. If one is wrong, change only the `classify()` fields of `Thresholds` in `analysis/actors.py`
+(`human_ratio`, `script_gap`, `agent_gap_min`, `agent_gap_max`, `min_commands`). Leave `human_key_gap` and
+`automated_cps` alone: they are the wild rules Max approved. Re-run `tests/test_actors.py` and
+`tests/test_actor_edges.py`, and record the change below.
 
 ## Results
 

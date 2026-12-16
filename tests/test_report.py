@@ -339,7 +339,7 @@ def test_actor_section_names_rules_and_counts_exec():
     assert "adapted from Piet et al. (USENIX Security 2023), tuned on benign users, not validated here" in actors
     assert "a person who pastes one long command among typed ones can be labelled automated" in actors
     assert "a bot sending one key every 0.2 s or slower is labelled human" in actors
-    assert "Validation sessions have not run: the thresholds are uncalibrated starting values." in actors
+    assert "Validation sessions have not run: the classify() thresholds are uncalibrated starting values." in actors
     assert "calibrated on" not in out
 
 
