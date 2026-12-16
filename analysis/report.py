@@ -30,10 +30,22 @@ to inbound connections, and two INPUT rules do the same for the host. IMDSv2 is 
 The lock-down tests showed a download from the fake shell fails (its DNS lookup is dropped), that the
 fake shell never returns IMDS credentials, and that only port 22 accepts connections."""
 
+ACTOR_RULES = (
+    "Labels are timing rules over each session's TTY log, not proof of who typed. Likely automated (script or "
+    "agent): the first quartile of typing speed over 8-character windows inside one line is over 15 characters "
+    "per second, adapted from Piet et al. (USENIX Security 2023), tuned on benign users, not validated here. "
+    "Likely human: a backspace, or a pause over 0.1 s between keys of one line, and not automated, adapted from "
+    "Picky Attackers (ACSAC 2017), unvalidated here. Exec sessions (one command sent without a shell) get no "
+    "label. Limits: a person who pastes one long command among typed ones can be labelled automated, and a bot "
+    "sending one key every 0.2 s or slower is labelled human. We found "
+    "no public dataset "
+    "with keystroke timing to check either rule.")
+
 LIMITS = [
     "One sensor, one region, one IP: the traffic is a sample, not a census.",
     "Login-only and connect-only sessions are grouped by client fingerprint (HASSH and version) alone, which is coarse.",
-    "Actor labels come from TTY timing heuristics calibrated on three validation sessions. They are likely, not certain.",
+    "Wild actor labels use timing rules adapted from Piet et al. and Picky Attackers, unvalidated here; the "
+    "validation sessions check only the timing classifier, not these rules. Labels are likely, not certain.",
     "Sessions that share a TTY file (Cowrie marks them duplicate) cannot be labelled from their own timing.",
     "IP labels depend on GreyNoise (capped lookups, so some IPs stay unchecked) and on the ThreatDefence feed at one commit.",
     "The public IP of the first deploy (2026-12-03) was not recorded, so the report cannot redact it if attacker text holds it.",
@@ -143,7 +155,7 @@ def _table(header: list[str], rows: list[list]) -> list[str]:
     return out + ["| " + " | ".join(str(c) for c in row) + " |" for row in rows]
 
 
-LABELS = {"no_interaction", "human", "script", "ai_agent", "unknown"}
+LABELS = {"no_interaction", "human", "script", "ai_agent", "automated", "unknown"}
 CONFIDENCES = {"high", "low"}
 
 
@@ -263,15 +275,42 @@ def build_report(*, baseline: dict, ips: pd.DataFrame, scans: pd.DataFrame, sess
     md += _table(["marker", "expected", "result"],
                  [[safe(r.validation_label), EXPECTED.get(r.validation_label, "?"),
                    _likely(r.actor_label, r.actor_confidence)] for r in val.itertuples()]) + [""]
-    wild = Counter(_likely(r.actor_label, r.actor_confidence) for r in real.itertuples())
-    md += ["Sessions in the wild:", ""] + _table(["label", "sessions"], wild.most_common()) + [""]
-    if not real["actor_label"].isin(["human", "ai_agent"]).any():
-        md += ["No humans or AI agents found in the wild.", ""]
+    if val.empty:
+        md += ["Validation sessions have not run: the thresholds are uncalibrated starting values.", ""]
+    is_exec = real["actor_label"] == "exec"
+    wild = Counter(_likely(r.actor_label, r.actor_confidence) for r in real[~is_exec].itertuples())
+    rows = wild.most_common() + ([["exec, not labelled", int(is_exec.sum())]] if is_exec.any() else [])
+    md += ["Sessions in the wild:", ""] + _table(["label", "sessions"], rows) + [""]
+    dup = int(real["tty_duplicate"].astype(bool).sum())
+    md += [f"Of these, unknown because the session's input matched an earlier session's: {dup}. Cowrie keeps one TTY "
+           "file per distinct input (core/ttylog.py ttylog_inputhash, insults/insults.py ttylogClose), so these sessions keep no timing of their own.",
+           "", ACTOR_RULES, ""]
+    if not (real["actor_label"] == "human").any():
+        md += ["No session met the human rule in the wild; this does not show that none took part, and AI agents "
+               "cannot be told apart from scripts by timing.", ""]
 
     md += ["## Limits", ""] + [f"- {line}" for line in LIMITS]
     md += [f"- IPs other than the operator's that tried a validation marker login: {int(foreign_marker_ips)}. "
            "They are left out of the analysis and redacted, in case one was an older operator IP.", ""]
     return "\n".join(md)
+
+
+def _actor_label(row, chunks):
+    """(label, confidence, ok) for one session; never raises. Validation sessions get the spec classifier,
+    wild ones the adapted published rules (analysis/actors.py). ok is False when the classifier failed."""
+    from analysis import actors
+    # Cowrie marked the TTY file a duplicate: it holds the first session's timing, not this one's,
+    # so this session's actor cannot be read from it.
+    if row.tty_duplicate:
+        return "unknown", "low", True
+    try:
+        f = actors.features(chunks)
+        # The events hold commands the TTY log does not: the log is missing, cut or unreadable.
+        if not f["commands"] and len(row.commands):
+            return "unknown", "low", True
+        return (*(actors.classify(f) if row.is_validation else actors.wild_label(f)), True)
+    except Exception:
+        return "unknown", "low", False
 
 
 def _tables(my_ip: str):  # pragma: no cover - glue over data/, run in the container
@@ -296,9 +335,7 @@ def _tables(my_ip: str):  # pragma: no cover - glue over data/, run in the conta
 
     def actor(row):
         nonlocal unreadable
-        # Cowrie marked the TTY file a duplicate: it holds the first session's timing, not this one's,
-        # so this session's actor cannot be read from it.
-        if row.tty_duplicate:
+        if row.tty_duplicate:  # also checked in _actor_label; here it only skips reading the file
             return "unknown", "low"
         path = tty_path(row.ttylog)
         try:
@@ -306,7 +343,9 @@ def _tables(my_ip: str):  # pragma: no cover - glue over data/, run in the conta
         except OSError:
             unreadable += 1
             chunks = []
-        return actors.classify(actors.features(chunks))
+        label, confidence, ok = _actor_label(row, chunks)
+        unreadable += not ok
+        return label, confidence
 
     sessions[["actor_label", "actor_confidence"]] = [actor(r) for r in sessions.itertuples()]
     real = real_sessions(sessions, None)

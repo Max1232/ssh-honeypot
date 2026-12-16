@@ -10,7 +10,7 @@ TYPE_INPUT, TYPE_OUTPUT, TYPE_INTERACT = 1, 2, 3
 
 class Chunk(NamedTuple):
     t: float  # Unix time, seconds
-    direction: str  # "in" (attacker) or "out" (fake shell)
+    direction: str  # "in" (attacker), "out" (fake shell) or "exec" (an exec session's command)
     data: bytes
 
 
@@ -27,5 +27,6 @@ def read(path: str) -> list[Chunk]:
         pos += length
         if op != OP_WRITE:
             continue
-        chunks.append(Chunk(sec + usec / 1_000_000, "out" if direction == TYPE_OUTPUT else "in", data))
+        kind = {TYPE_OUTPUT: "out", TYPE_INTERACT: "exec"}.get(direction, "in")  # any other value counts as input
+        chunks.append(Chunk(sec + usec / 1_000_000, kind, data))
     return chunks

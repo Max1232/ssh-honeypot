@@ -6,7 +6,7 @@ import pandas as pd
 import pytest
 
 from analysis.load import MARKERS, load_events
-from analysis.report import _TECH, MARKER_LOGINS, baseline, build_report, honeypot_ips, marker_ips, safe, scrub, tty_path
+from analysis.report import _TECH, MARKER_LOGINS, _actor_label, baseline, build_report, honeypot_ips, marker_ips, safe, scrub, tty_path
 
 FIXTURE = Path(__file__).parent / "fixtures/cowrie_events.jsonl"
 T = pd.Timestamp("2026-12-05T10:00:00Z")
@@ -249,20 +249,25 @@ def test_report_states_zero_threatdefence_matches():
     assert "0123abc" in out
 
 
+NONE_FOUND = ("No session met the human rule in the wild; this does not show that none took part, and AI agents "
+              "cannot be told apart from scripts by timing.")
+
+
 def test_report_says_none_found_when_no_wild_humans_or_agents():
-    out = _report(sessions=_sessions([{"actor_label": "script", "actor_confidence": "high"}]))
-    assert "No humans or AI agents found in the wild." in out
+    out = _report(sessions=_sessions([{"actor_label": "automated", "actor_confidence": "high"}]))
+    assert NONE_FOUND in out
     found = _report(sessions=_sessions([{"actor_label": "human", "actor_confidence": "low"}]))
-    assert "No humans or AI agents found in the wild." not in found
+    assert NONE_FOUND not in found
 
 
 def test_actor_labels_printed_as_likely():
     out = _report(sessions=_sessions([
-        {"actor_label": "script", "actor_confidence": "high"},
+        {"actor_label": "automated", "actor_confidence": "high"},
         {"is_validation": True, "validation_label": "agent", "actor_label": "ai_agent", "actor_confidence": "low"},
     ]))
-    assert "likely script (high)" in out and "likely ai_agent (low)" in out
-    bare = re.findall(r"(?<!likely )\b(script|ai_agent|human) \((high|low)\)", out)
+    assert "likely automated (high)" in out and "likely ai_agent (low)" in out
+    assert "Likely automated (script or agent)" in out
+    bare = re.findall(r"(?<!likely )\b(script|ai_agent|human|automated) \((high|low)\)", out)
     assert bare == [], f"label printed without 'likely': {bare}"
 
 
@@ -323,3 +328,29 @@ def test_scrub_catches_dashed_hostnames():
         out = scrub(safe(host), ip, None)
         assert "[REDACTED]" in out and "113" not in out.replace("compute", ""), (host, out)
     assert "[REDACTED]" not in scrub(safe("ec2-203-0-113-70"), "203.0.113.7", None)
+
+
+def test_actor_section_names_rules_and_counts_exec():
+    out = _report(sessions=_sessions([{"actor_label": "exec", "actor_confidence": None}] * 2 + [{}] +
+                                     [{"actor_label": "unknown", "actor_confidence": "low", "tty_duplicate": True}]))
+    actors = out.split("## Actors", 1)[1].split("## Limits", 1)[0]
+    assert "| exec, not labelled | 2 |" in actors and "likely exec" not in out
+    assert "unknown because the session's input matched an earlier session's: 1." in actors
+    assert "adapted from Piet et al. (USENIX Security 2023), tuned on benign users, not validated here" in actors
+    assert "a person who pastes one long command among typed ones can be labelled automated" in actors
+    assert "a bot sending one key every 0.2 s or slower is labelled human" in actors
+    assert "Validation sessions have not run: the thresholds are uncalibrated starting values." in actors
+    assert "calibrated on" not in out
+
+
+def test_actor_label_helper():
+    from types import SimpleNamespace
+    from analysis.ttylog import Chunk
+    row = lambda **kw: SimpleNamespace(**{"tty_duplicate": False, "commands": [], "is_validation": False, **kw})
+    burst = [Chunk(i * 0.5, "in", c) for i, c in enumerate([b"uname -a\r", b"whoami\r", b"ls -la\r"])]
+    assert _actor_label(row(commands=["ls"]), []) == ("unknown", "low", True)  # events hold commands, TTY none
+    assert _actor_label(row(), []) == ("no_interaction", "high", True)
+    assert _actor_label(row(), [None]) == ("unknown", "low", False)
+    assert _actor_label(row(tty_duplicate=True), burst) == ("unknown", "low", True)
+    assert _actor_label(row(), burst)[0] == "automated"  # wild: the adapted rules
+    assert _actor_label(row(is_validation=True), burst)[0] == "script"  # validation: the spec classifier
