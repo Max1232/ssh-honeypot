@@ -10,7 +10,7 @@ Most honeypot projects stop at a table of the top usernames and passwords. That 
 
 - **Who is it?** Is a source IP a known benign scanner, known malicious infrastructure, known AI-agent attack infrastructure, or unknown? Did it scan other ports first, and does it come back?
 - **Is it the same actor?** Which sessions belong to one campaign, across different IPs, judged by client fingerprint, credential lists and command sequences? Which MITRE ATT&CK techniques does each campaign use?
-- **What kind of actor?** Was a session likely a script, a human typing, or an AI agent? Threat feeds have started to track AI-agent attack infrastructure, and an agent's timing should differ from both scripts and humans: whole lines like a script, but each command based on the last output like a human.
+- **What kind of actor?** Was a session likely automated, a human typing, or no interaction at all? Threat feeds have started to track AI-agent attack infrastructure, but these timing rules do not tell an agent from a script: both send whole lines fast. Sessions that send one command with the login are counted, not labelled.
 
 A honeypot is also a liability if it is built carelessly. An attacker who can use it to download malware or scan other hosts turns it into an attack platform. So the lock-down is part of the project, and tests prove it holds after every deploy.
 
@@ -18,7 +18,7 @@ A honeypot is also a liability if it is built carelessly. An attacker who can us
 
 - **Built and tested:** the CDK stack, the Cowrie config, the S3 sync, the export, the TTY log reader, the report builder, the lock-down tests and the secret scan.
 - **Running:** the honeypot is deployed and collecting data. Preliminary counts from the first week are in [`docs/status.md`](docs/status.md).
-- **In progress:** the analysis modules (`analysis/flows.py`, `enrich.py`, `mitre.py`, `campaigns.py`, `actors.py`). Their tests were written first and are already in the repo, so those tests are marked as expected failures until each module lands. The written report comes after the data phase.
+- **In progress:** the end of the run: the final export, the validation sessions, the teardown and the written report. The analysis modules (`analysis/flows.py`, `enrich.py`, `mitre.py`, `campaigns.py`, `actors.py`) are written and their tests pass.
 
 ## Architecture
 
@@ -73,7 +73,7 @@ The pipeline runs over `data/`, which is git-ignored and never leaves the operat
 - `analysis/flows.py` parses the flow logs into per-IP port scans.
 - `analysis/enrich.py` adds each IP's ASN and country and labels it: known benign scanner, known malicious, known AI-agent attack infrastructure (the ThreatDefence `agentic-attack-detections` feed), or unknown. It also counts how often an IP comes back and how long it waits.
 - `analysis/campaigns.py` groups sessions by SSH client fingerprint (HASSH), client version, credential lists and the normalised command sequence. `analysis/mitre.py` maps each group to MITRE ATT&CK techniques.
-- `analysis/actors.py` labels each interactive session as likely script, human or AI agent from TTY timing: whole lines or keystrokes, the gaps between commands, and whether each command depends on the previous output. It uses hand-written rules, not machine learning, calibrated on three validation sessions with known actors (`docs/validation.md`). Every label is reported as "likely" with a confidence, never as fact.
+- `analysis/actors.py` labels each interactive session as likely automated, human, no interaction or unknown from TTY timing: automated when at least three quarters of its typing, measured over 8-character windows inside lines, is faster than 15 characters per second (adapted from Piet et al., USENIX Security 2023), human when it has a pause over 0.1 s between keys of one line, or a backspace anywhere, and is not automated (adapted from Barron and Nikiforakis, "Picky Attackers", ACSAC 2017). It uses hand-written rules, not machine learning, adapted from published work and not validated on this data. The three validation sessions with known actors (`docs/validation.md`) check a separate script, human or AI agent labeller, not these rules. Every label is reported as "likely" with a confidence, never as fact.
 - `analysis/report.py` builds `report/REPORT.md`. It opens by comparing the first 24 hours against a public baseline: a real, password-rejecting Ubuntu server on AWS that saw its first login attempt 74 seconds after boot. A honeypot sees what comes after the login.
 
 ## Run it yourself
