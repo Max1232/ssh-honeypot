@@ -114,8 +114,14 @@ exits 1 (`tests/conftest.py`), so only a run that really happened can pass.
 
 | date | marker | session | features (keystroke_ratio, median_gap, output_dependence) | label |
 |---|---|---|---|---|
-| | | | | |
+| 2026-12-16 | `val-script` | latest from `MY_IP` | not printed (the container run prints counts only) | `script` |
+| 2026-12-16 | `val-human` | latest from `MY_IP` | not printed | `human` |
+| 2026-12-16 | `val-agent` | latest from `MY_IP` | not printed | `ai_agent` |
+
+Source for the labels: the §4 check on 2026-12-16 printed exactly `validation passed: 1`, `validation failed: 0`,
+`validation skipped: 0`, `exit: 0`. `test_validation_sessions_classified` asserts all three labels, so one pass covers
+the three rows.
 
 Threshold changes (before → after, and why):
 
-- none yet
+- none (2026-12-16): all three labels matched with the `DEFAULT` thresholds
